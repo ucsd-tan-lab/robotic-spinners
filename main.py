@@ -51,10 +51,5 @@ if __name__ == "__main__":
             
         logger.info("Starting Flask-SocketIO server...")
         socketio.run(app)
-    except Exception as e:
-        logger.critical(f"Application failed to start or encountered a fatal error: {e}", exc_info=True)
+    except KeyboardInterrupt:
         stop_threads.set()
-    finally:
-        if not stop_threads.is_set():
-            stop_threads.set()
-        logger.info("Application has finished.")
