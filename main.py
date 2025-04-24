@@ -8,8 +8,8 @@ import os
 from threads.mqtt import MQTT_Thread
 from threads.data_processor import Data_Processor_Thread
 from robot_states import RobotStates
-from app.app import app, socketio
-from app.websocket import WebsocketHandler
+from app.backend.app import app, socketio
+from app.backend.websocket import WebsocketHandler
 
 log_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(threadName)s - %(message)s')
 console_handler = logging.StreamHandler(sys.stdout)
@@ -40,8 +40,6 @@ if __name__ == "__main__":
     logger.info("      Application Starting Up        ")
     logger.info("*************************************")
     
-    WebsocketHandler(socketio, robot_states, main_to_mqtt_queue, stop_threads)
-    
     try:
         logger.info("Creating and starting threads...")
         threads.append(MQTT_Thread(main_to_mqtt_queue, mqtt_to_main_queue, stop_threads))
@@ -50,6 +48,7 @@ if __name__ == "__main__":
             thread.start()
             
         logger.info("Starting Flask-SocketIO server...")
-        socketio.run(app)
+        WebsocketHandler(socketio, robot_states, main_to_mqtt_queue, stop_threads)
+        socketio.run(app, host="0.0.0.0", port=5000)
     except KeyboardInterrupt:
         stop_threads.set()
