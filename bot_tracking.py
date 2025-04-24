@@ -1,71 +1,124 @@
 import numpy as np
 import cv2 as cv
 import apriltag
+import matplotlib.pyplot as plt
+import random
+import time
+import json
 
-# Open video file or webcam (0 for default camera)
-cap = cv.VideoCapture(0)  # Replace 0 with 'video.mp4' for a file
-
+cap = cv.VideoCapture(0)
 if not cap.isOpened():
-    print("Error: Could not open camera.")
-    exit()
+    raise IOError('Cannot open camera / file')
 
-options = apriltag.DetectorOptions(families="tag36h11")
+options = apriltag.DetectorOptions(families='tag36h11')
 detector = apriltag.Detector(options)
 
-frame_count = 0
+ret, first = cap.read()
+if not ret:
+    raise IOError('Could not grab first frame')
+
+H, W = first.shape[:2]
+
+plt.ion()
+fig, ax = plt.subplots(figsize=(6, 6))
+ax.set_title('Bot positions')
+ax.set_xlabel('x (pixels)'); ax.set_ylabel('y (pixels)')
+ax.set_xlim(0, W); ax.set_ylim(H, 0)
+ax.grid(True)
+
+tag_data = {}
+
+def get_color():
+    return [random.random() for _ in range(3)]
+
+last_write_time = time.time()
+write_interval = 0.5
+
 while cap.isOpened():
     ret, frame = cap.read()
     if not ret:
-        print("Error: Could not read frame.")
         break
-        
+
     gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+    detections = detector.detect(gray)
 
-    circles = cv.HoughCircles(
-        gray, cv.HOUGH_GRADIENT, dp=1.2, minDist=50,
-        param1=50, param2=30, minRadius=20, maxRadius=200
-    )
+    for d in detections:
+        tag_id = d.tag_id
+        cX, cY = int(d.center[0]), int(d.center[1])
+        pts = [(int(p[0]), int(p[1])) for p in d.corners]
+        for i in range(4):
+            cv.line(frame, pts[i], pts[(i+1) % 4], (0, 255, 0), 2)
+        cv.circle(frame, (cX, cY), 4, (0, 0, 255), -1)
+        cv.putText(frame, f"ID:{tag_id}", (pts[0][0], pts[0][1] - 10),
+                cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
-    if circles is not None:
-        if frame_count % 5 == 0:
-            circles = np.round(circles[0, :1]).astype("int")
-            for (x, y, r) in circles:
-                cv.circle(frame, (x, y), r, (255, 0, 0), 2)
-                cv.circle(frame, (x, y), 2, (255, 0, 0), 3)
+        if tag_id not in tag_data:
+            color = get_color()
+            tag_data[tag_id] = {
+                'x': [], 'y': [],
+                'trail': ax.plot([], [], '-', lw=1, color=color)[0],
+                'dot': ax.plot([], [], 'o', ms=6, color=color)[0],
+                'prev_angle': None,
+                'prev_time': None,
+                'ang_vel': 0.0
+            }
 
-            detections = detector.detect(gray)
-            for detect in detections:
-                (ptA, ptB, ptC, ptD) = detect.corners
-                ptB = (int(ptB[0]), int(ptB[1]))
-                ptC = (int(ptC[0]), int(ptC[1]))
-                ptD = (int(ptD[0]), int(ptD[1]))
-                ptA = (int(ptA[0]), int(ptA[1]))
-                cv.line(frame, ptA, ptB, (0, 255, 0), 2)
-                cv.line(frame, ptB, ptC, (0, 255, 0), 2)
-                cv.line(frame, ptC, ptD, (0, 255, 0), 2)
-                cv.line(frame, ptD, ptA, (0, 255, 0), 2)
-                (cX, cY) = (int(detect.center[0]), int(detect.center[1]))
-                cv.circle(frame, (cX, cY), 5, (0, 0, 255), -1)
+        tag_data[tag_id]['x'].append(cX)
+        tag_data[tag_id]['y'].append(cY)
+        tag_data[tag_id]['trail'].set_data(tag_data[tag_id]['x'], tag_data[tag_id]['y'])
+        tag_data[tag_id]['dot'].set_data([cX], [cY])
 
-                for (x, y, r) in circles:
-                    distance = np.sqrt((cX - x) ** 2 + (cY - y) ** 2)
-                    if distance <= r:
-                        cv.circle(frame, (x, y), r, (0, 255, 255), 2)
-                        cv.putText(frame, "AprilTag in Circle", (x - r, y - r - 10),
-                                cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
+        cornerA, cornerB = d.corners[0], d.corners[1]
+        delta_x = cornerB[0] - cornerA[0]
+        delta_y = cornerB[1] - cornerA[1]
+        angle_rad = np.arctan2(delta_y, delta_x)
+        angle_deg = np.degrees(angle_rad)
 
-                tagFamily = detect.tag_family.decode("utf-8")
-                cv.putText(frame, tagFamily, (ptA[0], ptA[1] - 15),
-                        cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+        now = time.time()
+        prev_angle = tag_data[tag_id]['prev_angle']
+        prev_time = tag_data[tag_id]['prev_time']
+        ang_vel = tag_data[tag_id]['ang_vel']
 
-    cv.imshow('Camera', frame)
-    
-    # Exit on pressing 'q'
+        if prev_angle is not None and prev_time is not None:
+            dt = now - prev_time
+            dtheta = angle_deg - prev_angle
+            dtheta = (dtheta + 180) % 360 - 180
+            if dt > 0:
+                ang_vel = dtheta / dt
+                tag_data[tag_id]['ang_vel'] = ang_vel
+
+        tag_data[tag_id]['prev_angle'] = angle_deg
+        tag_data[tag_id]['prev_time'] = now
+
+        cv.putText(frame, f"{ang_vel:.1f} deg/s", (pts[0][0], pts[0][1] - 30),
+                cv.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 2)
+
+
+    if time.time() - last_write_time > write_interval:
+        export_data = {}
+        for tag_id, data in tag_data.items():
+            if data['x'] and data['y']:
+                export_data[tag_id] = {
+                    'position': {
+                        'x': data['x'][-1],
+                        'y': data['y'][-1]
+                    },
+                    'angular_velocity_deg_per_sec': data['ang_vel']
+                }
+        with open("tracking_output.json", "w") as f:
+            json.dump(export_data, f, indent=4)
+        last_write_time = time.time()
+
+    fig.canvas.draw_idle()
+    plt.pause(0.001)
+
+    fig.canvas.draw_idle()
+    plt.pause(0.001)
+
+    cv.imshow('AprilTag detections', frame)
     if cv.waitKey(1) & 0xFF == ord('q'):
         break
 
-    frame_count += 1
-
-# Cleanup
 cap.release()
 cv.destroyAllWindows()
+plt.ioff(); plt.show()
