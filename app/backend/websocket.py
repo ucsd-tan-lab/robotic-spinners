@@ -39,6 +39,7 @@ class WebsocketHandler:
         # previous_data_json = None
         while not self._stop_event.is_set():
             data = self.robot_states.get_all_robots()
+            print(data)
             # data_json = json.dumps(data, sort_keys=True, separators=(',', ':'))
             # if previous_data_json != data_json:
             self._socketio.emit("robot_update", data)
