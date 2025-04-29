@@ -7,9 +7,11 @@ import os
 
 from threads.mqtt import MQTT_Thread
 from threads.data_processor import Data_Processor_Thread
+from threads.camera import CameraProcess
 from robot_states import RobotStates
 from app.app import app, socketio
 from app.websocket import WebsocketHandler
+
 
 log_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(threadName)s - %(message)s')
 console_handler = logging.StreamHandler(sys.stdout)
@@ -32,6 +34,7 @@ main_to_mqtt_queue = Queue()
 
 # Thread Items
 stop_threads = threading.Event()
+stop_process = multiprocessing.Event()
 threads = []
 
 
@@ -49,7 +52,13 @@ if __name__ == "__main__":
         for thread in threads:
             thread.start()
             
+        logger.info("Creating and starting camera process...")    
+        camera = CameraProcess(camera_to_main_queue, stop_process)
+        camera.start()
+            
         logger.info("Starting Flask-SocketIO server...")
         socketio.run(app)
     except KeyboardInterrupt:
         stop_threads.set()
+        stop_process.set()
+        # Should add join()
