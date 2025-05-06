@@ -6,6 +6,7 @@ import time
 import json
 from pupil_apriltags import Detector
 from multiprocessing import Process
+from collections import deque
 
 
 class CameraProcess(Process):
@@ -68,7 +69,7 @@ class CameraProcess(Process):
                 break
 
             gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
-            detections = detector.detect(gray, estimate_tag_pose=True, camera_params=[fx, fy, cx, cy], tag_size=0.05)
+            detections = detector.detect(gray, estimate_tag_pose=True, camera_params=[fx, fy, cx, cy], tag_size=0.049)
 
             for d in detections:
                 tag_id = d.tag_id
@@ -94,7 +95,8 @@ class CameraProcess(Process):
                         'dot': ax.plot([], [], 'o', ms=6, color=color)[0],
                         'prev_angle': None,
                         'prev_time': None,
-                        'ang_vel': 0.0
+                        'ang_vel': 0.0,
+                        'angle_history': deque()
                     }
                     
                 tag_data[tag_id]['x'].append(cX)
@@ -109,14 +111,18 @@ class CameraProcess(Process):
                 angle_deg = np.degrees(angle_rad)
 
                 now = time.time()
-                prev_angle = tag_data[tag_id]['prev_angle']
-                prev_time = tag_data[tag_id]['prev_time']
-                ang_vel = tag_data[tag_id]['ang_vel']
+                angle_history = tag_data[tag_id]['angle_history']
+                angle_history.append((now, angle_deg))
 
-                if prev_angle is not None and prev_time is not None:
-                    dt = now - prev_time
-                    dtheta = angle_deg - prev_angle
-                    dtheta = (dtheta + 180) % 360 - 180
+                while len(angle_history) > 1 and now - angle_history[0][0] > 0.5:
+                    angle_history.popleft()
+
+                ang_vel = tag_data[tag_id]['ang_vel']
+                if len(angle_history) >= 2:
+                    t0, a0 = angle_history[0]
+                    t1, a1 = angle_history[-1]
+                    dt = t1 - t0
+                    dtheta = (a1 - a0 + 180) % 360 - 180
                     if dt > 0:
                         ang_vel = dtheta / dt
                         tag_data[tag_id]['ang_vel'] = ang_vel
