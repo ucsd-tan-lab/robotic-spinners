@@ -47,6 +47,15 @@ class CameraProcess(Process):
 
         tag_data = {}
 
+        camera_data = np.load('camera_calibration.npz')
+        camera_matrix = camera_data['camera_matrix']
+        dist_coeffs = camera_data['dist_coeffs']
+
+        fx = camera_matrix[0, 0]
+        fy = camera_matrix[1, 1]
+        cx = camera_matrix[0, 2]
+        cy = camera_matrix[1, 2]
+
         def get_color():
             return [random.random() for _ in range(3)]
 
@@ -59,7 +68,7 @@ class CameraProcess(Process):
                 break
 
             gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
-            detections = detector.detect(gray)
+            detections = detector.detect(gray, estimate_tag_pose=True, camera_params=[fx, fy, cx, cy], tag_size=0.05)
 
             for d in detections:
                 tag_id = d.tag_id
@@ -73,6 +82,9 @@ class CameraProcess(Process):
                 
                 position = {"id": tag_id, "position": (cX, cY)}
                 self.camera_q.put(position)
+                if hasattr(d, 'pose_t'):
+                    x, y, z = d.pose_t.flatten()
+                    print(f"Tag {tag_id} position: x={x:.3f} m, y={y:.3f} m, z={z:.3f} m")
 
                 if tag_id not in tag_data:
                     color = get_color()
