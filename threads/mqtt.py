@@ -15,7 +15,7 @@ class MQTT_Thread(threading.Thread):
     def run(self):
         self.mqttc.on_connect = self.on_connect
         self.mqttc.on_message = self.on_message
-        self.mqttc.connect("192.168.137.1", 1883)
+        self.mqttc.connect("192.168.8.214", 1883)
         self.mqttc.loop_start()
         
         while not self._stop_event.is_set():
