@@ -1,7 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-export default function BotController({ botId, socket, botData }) {
+export default function BotController({ botId, socket, botData, groupPwm=null }) {
   const [pwm, setPwm] = useState(0);
+
+  useEffect(() => {
+    if (groupPwm !== null) {
+      setPwm(groupPwm);
+    }
+  }, [groupPwm]);
 
   const sendCommand = (valueStr) => {
     let value = parseInt(valueStr, 10);
