@@ -11,6 +11,15 @@ class RobotStates:
     def __init__(self):
         self._lock = threading.Lock()
         self._states = {}
+        self._global_states = {}
+    
+    def update_global(self, key, value):
+        with self._lock:
+            self._global_states[key] = value
+            
+    def get_global(self):
+        with self._lock:
+            return self._global_states.copy()
         
     def update_state(self, robot_id, key, value):
         with self._lock:
