@@ -1,6 +1,7 @@
+import time
+
 import numpy as np
 import cv2 as cv
-import matplotlib.pyplot as plt
 from pupil_apriltags import Detector
 from multiprocessing import Process
 
@@ -18,6 +19,9 @@ class CameraProcess(Process):
 
         if not cap.isOpened():
             raise IOError('Cannot open camera / file')
+        ret, first = cap.read()
+        if not ret:
+            raise IOError('Could not grab first frame')
 
         detector = Detector(
             families="tag36h11",
@@ -29,19 +33,18 @@ class CameraProcess(Process):
             debug=0
         )
 
-        ret, first = cap.read()
-        if not ret:
-            raise IOError('Could not grab first frame')
-
         camera_data = np.load('camera_calibration.npz')
         camera_matrix = camera_data['camera_matrix']
-        dist_coeffs = camera_data['dist_coeffs']
-
         fx = camera_matrix[0, 0]
         fy = camera_matrix[1, 1]
         cx = camera_matrix[0, 2]
         cy = camera_matrix[1, 2]
-
+        
+        tag_data = {}
+        
+        previous_time = time.perf_counter()
+        previous_com = None
+        
         while cap.isOpened() and not self.stop_event.is_set():
             ret, frame = cap.read()
             if not ret:
@@ -64,8 +67,26 @@ class CameraProcess(Process):
                 cv.putText(frame, f"ID:{tag_id}", (pts[0][0], pts[0][1] - 10),
                 cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
                 
-                position = {"id": tag_id, "position": (x_m, y_m, z_m)}
-                self.camera_q.put(position)
+                tag_data[tag_id] = {"position": (x_m, y_m)}
+            positions = np.array([v["position"] for v in tag_data.values() if "position" in v])
+            if positions.shape[0]:
+                current_time = time.perf_counter()
+                com = positions.mean(axis=0)
+                dt = current_time - previous_time
+                if previous_com is not None and dt >= 1:
+                    vel = (com - previous_com) / dt
+                    previous_time = current_time
+                else:
+                    vel = (0.0, 0.0)
+                
+                previous_com = com
+                
+                tag_data["global"] = {
+                    "com": com,
+                    "com_vel": vel
+                }
+                                
+            self.camera_q.put(tag_data.copy())
 
             cv.imshow('AprilTag detections', frame)
             if cv.waitKey(1) & 0xFF == ord('q'):
