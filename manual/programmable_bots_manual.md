@@ -3,14 +3,18 @@
 1. Open a **Command Prompt** (CMD)  
     <img src="imgs/cmd.jpg" width="400"/>
 
-2. Enter in:  
-    > cd "C:\Program Files\mosquitto"  
+2. Enter in:
+   ```bash
+    cd "C:\Program Files\mosquitto"`
+   ```
 
     After entering in the command, you should see this:  
     <img src="imgs/cd_mosquitto.jpg" width="400"/>
 
-3. Enter in:  
-    > mosquitto -c mosquitto.conf -v  
+4. Enter in:
+   ```bash 
+    mosquitto -c mosquitto.conf -v
+   ```
 
     After entering in the command, you should see this:  
     <img src="imgs/mosquitto_start.jpg" width="400"/>
@@ -25,22 +29,30 @@
 
    (Make sure it says **Powershell** AND current working directory is: `PS C:\Users\Active Matter Lab\Desktop\robotic-spinners>`)  
    <img src="imgs/cd_robotic_spinner.png" width="800"/>  
-   If not, do:  
-   > cd \Users\"Active Matter Lab"\Desktop\robotic-spinners
+   If not, do:
+   ```bash
+   cd \Users\"Active Matter Lab"\Desktop\robotic-spinners
+   ```
 
 # Starting the Webpage
 
 6. Enter in:  
-    > cd app/react_app
+   ```bash
+   cd app/react_app
+   ```
 
-7. Enter in:  
-    > npm start  
+8. Enter in:  
+   ```bash
+   npm start
+   ```
 
     <img src="imgs/npm_start.jpg" width="400"/>    
     (You should see this. Note: This could take up to a minute)
 
-8. Open your favorite browser and enter in:  
-    > [http://localhost:3000](http://localhost:3000)  
+10. Open your favorite browser and enter in:  
+    ```bash
+    http://localhost:3000
+    ```
 
     <img src="imgs/webpage.jpg" width="400"/>
 
@@ -50,13 +62,17 @@
     <img src="imgs/new_powershell.png" width="400"/>  
 
 11. Activate the virtual environment using:  
-    > .\.venv\Scripts\activate  
+    ```bash
+    .\.venv\Scripts\activate
+    ``` 
 
     <img src="imgs/venv.png" width="400"/>    
     Make sure you see (.venv)
 
-12. Then start the main server:  
-    > python main.py
+13. Then start the main server:  
+    ```bash
+    python main.py
+    ```
 
 # Starting the ESP32 Bots
 
