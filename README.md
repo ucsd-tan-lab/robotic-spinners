@@ -44,7 +44,7 @@ To run the system, you will need:
 
 ---
 
-## Setup Instructions
+## Setup Instructions (First Time Only)
 
 ### Server
 
@@ -52,12 +52,6 @@ From the project root directory, install Python dependencies:
 
 ```bash
 pip install -r requirements.txt
-```
-
-Then start the server:
-
-```bash
-python main.py
 ```
 
 ---
@@ -70,35 +64,17 @@ Navigate to the React app directory:
 cd app/react_app
 ```
 
-Install dependencies (first time only):
+Install dependencies:
 
 ```bash
 npm install
-```
-
-Run the application:
-
-```bash
-npm start
 ```
 
 ---
 
 ### MQTT Broker
 
-1. Install [Eclipse Mosquitto](https://mosquitto.org/).
-2. Navigate to the installation directory. On Windows:
-
-```bash
-cd "C:\Program Files\mosquitto"
-```
-
-3. Ensure the `mosquitto.conf` file is configured to listen on port `1883`.
-4. Start the broker:
-
-```bash
-mosquitto -c mosquitto.conf -v
-```
+Install [Eclipse Mosquitto](https://mosquitto.org/).
 
 ---
 
@@ -111,11 +87,22 @@ Upload `esp32.ino` to each robot using the Arduino IDE or your preferred method.
 
 ---
 
+## Running the System
+
+[Programmable Bots System Manual](manual/programmable_bots_manual.md)
+
+---
+
 ## Contributors
 
 **Logan Wong**  
 Computer Engineering, UCSD  
 Graduation: 2028  
 Email: [lhw002@ucsd.edu](mailto:lhw002@ucsd.edu)
+
+**Yucheng "Jeremy" Lin**  
+Computer Engineering, UCSD  
+Graduation: 2026  
+Email: [yul235@ucsd.edu]
 
 If you contributed, feel free to add yourself below!
