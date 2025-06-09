@@ -5,7 +5,7 @@
 
 2. Enter in:
    ```bash
-    cd "C:\Program Files\mosquitto"`
+    cd "C:\Program Files\mosquitto"
    ```
 
     After entering in the command, you should see this:  
