@@ -89,7 +89,8 @@ Upload `esp32.ino` to each robot using the Arduino IDE or your preferred method.
 
 ## Running the System
 
-[Programmable Bots System Manual](manual/programmable_bots_manual.md)
+- [Programmable Bots System Manual](manual/programmable_bots_manual.md)  
+- [Video link on how to start the system](https://ucsdcloud-my.sharepoint.com/:v:/g/personal/tztan_ucsd_edu/EbCnjM5KpfBDnwMxdxUixFYB8C1AVBK-XNQW-IjQh5uQoQ?e=A6E2PB)
 
 ---
 
