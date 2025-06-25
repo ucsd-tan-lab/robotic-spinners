@@ -32,6 +32,9 @@ class Data_Processor_Thread(threading.Thread):
                     self.robot_states.update_state(data["id"], "status", data["status"])
                 elif "angular" in data:
                     self.robot_states.update_state(data["id"], "angular", data["angular"])
+                # might need pwm here
+                # elif "PWM" in data:
+                #     self.robot_states.update_state(data["id"], "PWM", data["PWM"])
                 else:
                     print("Unknown Message???")
             print("Robots", self.robot_states.get_all_robots())

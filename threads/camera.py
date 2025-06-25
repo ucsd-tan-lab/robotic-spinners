@@ -1,6 +1,7 @@
 import time
 import csv
 import os
+import math
 from datetime import datetime
 
 import numpy as np
@@ -54,7 +55,7 @@ class CameraProcess(Process):
         log_filename = os.path.join(log_dir, f"tag_positions_{timestamp}.csv")
         
         with open(log_filename, 'w', newline='') as csvfile:
-            fieldnames = ['timestamp', 'tag_id', 'x_position', 'y_position']
+            fieldnames = ['timestamp', 'tag_id', 'x_position', 'y_position', 'angle', 'PWM']
             csv_writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
             csv_writer.writeheader()
             
@@ -74,12 +75,16 @@ class CameraProcess(Process):
                         x_m, y_m, z_m = d.pose_t.flatten()
                     else:
                         continue
+                    
+                    R = d.pose_R
+                    yaw = math.atan2(R[1, 0], R[0, 0])
 
                     csv_writer.writerow({
                         'timestamp': current_timestamp,
                         'tag_id': tag_id,
                         'x_position': x_m,
-                        'y_position': y_m
+                        'y_position': y_m,
+                        'angle': yaw
                     })
                     csvfile.flush()
 
