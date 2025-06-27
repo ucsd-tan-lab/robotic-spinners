@@ -23,10 +23,10 @@ class MQTT_Thread(threading.Thread):
             self.mqttc.publish(f"/commands/bot{command['target']}", command["PWM"])
             
             # mirror the pwm and capture it back
-            # self.out_q.put(str({
-            #     "id": command["target"],
-            #     "PWM": command["PWM"]
-            # }))
+            self.out_q.put(str({
+                "id": command["target"],
+                "PWM": command["PWM"]
+            }))
 
         self.mqttc.loop_stop()
         self.mqttc.disconnect()

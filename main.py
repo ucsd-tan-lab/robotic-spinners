@@ -51,7 +51,7 @@ if __name__ == "__main__":
             thread.start()
             
         logger.info("Creating and starting camera process...")    
-        camera = CameraProcess(camera_to_main_queue, stop_process)
+        camera = CameraProcess(camera_to_main_queue, stop_process, robot_states)
         camera.start()
             
         logger.info("Starting Flask-SocketIO server...")

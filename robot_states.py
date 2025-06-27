@@ -35,3 +35,6 @@ class RobotStates:
         with self._lock:
             return self._states[robot_id].copy()
     
+    def get_state(self, robot_id):
+        with self._lock:
+            return self._states.get(robot_id, {}).copy()

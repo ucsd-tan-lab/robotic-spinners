@@ -11,11 +11,11 @@ from multiprocessing import Process
 
 
 class CameraProcess(Process):
-    def __init__(self, cam_q, stop_event):
+    def __init__(self, cam_q, stop_event, robot_states):
         super().__init__()
         self.camera_q = cam_q
         self.stop_event = stop_event
-        
+        self.robot_states = robot_states
     def run(self):
         cap = cv.VideoCapture(0)
         cv.namedWindow('AprilTag detections', cv.WINDOW_NORMAL)
@@ -36,7 +36,7 @@ class CameraProcess(Process):
             decode_sharpening=0.25,
             debug=0
         )
-
+        
         camera_data = np.load('camera_calibration.npz')
         camera_matrix = camera_data['camera_matrix']
         fx = camera_matrix[0, 0]
@@ -55,7 +55,7 @@ class CameraProcess(Process):
         log_filename = os.path.join(log_dir, f"tag_positions_{timestamp}.csv")
         
         with open(log_filename, 'w', newline='') as csvfile:
-            fieldnames = ['timestamp', 'tag_id', 'x_position', 'y_position', 'angle', 'PWM']
+            fieldnames = ['timestamp', 'tag_id', 'x_position', 'y_position', 'angle']
             csv_writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
             csv_writer.writeheader()
             
@@ -71,13 +71,14 @@ class CameraProcess(Process):
 
                 for d in detections:
                     tag_id = d.tag_id
+                    
                     if hasattr(d, 'pose_t'):
                         x_m, y_m, z_m = d.pose_t.flatten()
                     else:
                         continue
                     
                     R = d.pose_R
-                    yaw = math.atan2(R[1, 0], R[0, 0])
+                    yaw = math.atan2(R[1, 0], R[0, 0])                
 
                     csv_writer.writerow({
                         'timestamp': current_timestamp,
