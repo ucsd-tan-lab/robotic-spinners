@@ -8,6 +8,7 @@ import os
 from threads.mqtt import MQTT_Thread
 from threads.data_processor import Data_Processor_Thread
 from threads.camera import CameraProcess
+from threads.real_time_RL import Real_Time_RL_Thread
 from robot_states import RobotStates
 from app.backend.app import app, socketio
 from app.backend.websocket import WebsocketHandler
@@ -29,14 +30,14 @@ robot_states = RobotStates()
 
 # Queues
 camera_to_main_queue = multiprocessing.Queue()
-mqtt_to_main_queue = Queue()
-main_to_mqtt_queue = Queue()
+mqtt_to_main_queue = Queue()    # Sends actions to the robots
+main_to_mqtt_queue = Queue()    # Collects current states from robots
 
 # Thread Items
 stop_threads = threading.Event()
 stop_process = multiprocessing.Event()
 threads = []
-
+enable_real_time_rl = True    # Set True if we want real time reinforcement learning
 
 if __name__ == "__main__":
     logger.info("*************************************")
@@ -47,12 +48,15 @@ if __name__ == "__main__":
         logger.info("Creating and starting threads...")
         threads.append(MQTT_Thread(main_to_mqtt_queue, mqtt_to_main_queue, stop_threads))
         threads.append(Data_Processor_Thread(robot_states, mqtt_to_main_queue, camera_to_main_queue, stop_threads))
+        if(enable_real_time_rl):
+            threads.append(Real_Time_RL_Thread(robot_states, main_to_mqtt_queue, stop_threads))
+            logger.info("Reinforcement learning thread activating...")
         for thread in threads:
             thread.start()
             
         logger.info("Creating and starting camera process...")    
         camera = CameraProcess(camera_to_main_queue, stop_process, robot_states)
-        camera.start()
+        camera.start()    
             
         logger.info("Starting Flask-SocketIO server...")
         WebsocketHandler(socketio, robot_states, main_to_mqtt_queue, stop_threads)

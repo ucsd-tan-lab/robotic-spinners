@@ -62,8 +62,6 @@ class Data_Processor_Thread(threading.Thread):
                         csvfile.flush()
                 else:
                     print("Unknown Message???")
-            print("Robots", self.robot_states.get_all_robots())
-            print("Global", self.robot_states.get_global())
                 
             # Set time such that queue doesn't get blocked by too much data
             time.sleep(0.1)

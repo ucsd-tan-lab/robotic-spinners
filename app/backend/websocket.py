@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 
 
 logger = logging.getLogger(__name__)
@@ -36,10 +37,15 @@ class WebsocketHandler:
             
     def emit_loop(self):
         logger.info("Background emitter loop started")
+        last_print_time = 0
         # previous_data_json = None
         while not self._stop_event.is_set():
             data = self.robot_states.get_all_robots()
-            print(data)
+            current_time = time.time()
+            if current_time - last_print_time > 5.0:
+                print(data)
+                last_print_time = current_time
+                
             # data_json = json.dumps(data, sort_keys=True, separators=(',', ':'))
             # if previous_data_json != data_json:
             self._socketio.emit("robot_update", data)
