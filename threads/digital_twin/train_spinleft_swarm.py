@@ -93,7 +93,7 @@ class SpinLeft_SwarmTrainer:
 
 
                 # Step environment
-                reward, local_rewards, done = self.env.step(actions, localr=True)
+                reward, local_rewards, done = self.env.sim_step(actions, localr=True)
                 episode_reward += np.sum(local_rewards)
             
                 
@@ -197,7 +197,7 @@ class SpinLeft_SwarmTrainer:
                 actions = np.clip(actions, -1.0, 1.0)
 
                 # Step environment
-                reward, done = self.env.step(actions)  
+                reward, done = self.env.sim_step(actions)  
 
                 if done:
                     break

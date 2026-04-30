@@ -20,7 +20,7 @@ class PhysicsEnvironment():
         self.alpha = 0.7
         self.beta = 0.5
         self.R0 = 0.25
-        self.f0 = 0.15
+        self.f0 = 0.3
         self.gamma = 1.0
 
         #Collision handling parameters

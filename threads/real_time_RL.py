@@ -7,7 +7,7 @@ import os
 import logging
 
 from threads.digital_twin.simplified_agent import SimplifiedAgent
-from threads.digital_twin.spinleft_environment import SpinLeft_Environment
+from threads.digital_twin.xtravel_environment import XTravel_Environment
 
 logger = logging.getLogger(__name__)
 
@@ -19,22 +19,22 @@ class Real_Time_RL_Thread(threading.Thread):
         self.command_queue = command_queue
 
     
-        self.loop_sleep_s = 0.1
+        self.dt = 0.5               #how long is each timestep
         self.train_every = 10
-        self.log_every = 50
+        self.log_every = 10
         self.device = "cpu"
 
         # Keep PyTorch from competing with app-level threads.
         torch.set_num_threads(1)
 
 
-        self.env = SpinLeft_Environment(n_robots=0, seed=None)        #a digital twin of the simulation environment. Initialize with zero robots, we'll add to this over time
+        self.env = XTravel_Environment(n_robots=0, seed=None)        #a digital twin of the simulation environment. Initialize with zero robots, we'll add to this over time
         
         #create simplified agent
-        self.agent = SimplifiedAgent(obs_dim=2, hidden_dim=16, device=self.device, seed=None)
+        self.agent = SimplifiedAgent(obs_dim=10, device=self.device, seed=None)
         
         # ---- LOAD TRAINED MODEL (if provided) ----
-        load_path = None
+        load_path = "C:/Users/Active Matter Lab/Desktop/robotic-spinners/twobotbaseline.pth"
         if load_path is not None:
             logger.info(f"Loading model from {load_path}")
             self.agent.load(load_path)
@@ -45,21 +45,72 @@ class Real_Time_RL_Thread(threading.Thread):
         self.max_episodes = 50
         self.score_averaging_window = 5
         self.max_steps_per_episode = 100
-        self.global_rweight = 0.0
-        self.local_rweight = 1.0
+        self.global_rweight = 1.0
+        self.local_rweight = 0.0
+        self.reward_scale = 200.0            #temporarily increasing the reward for experiments since experiments move slower then simulation. I should go back and fix dt though.
+        self.reward_cap = 1.0              #prevent extremely large rewards when we move robots by hand
 
         # Tracking
         self.episode_rewards = []
         self.avg_rewards = []
         self.best_avg_reward = float('-inf')
-        self.best_episode = None
 
         self.robot_indices = []       #Translates server robot ids to the simulation data storage. E.g. if the ith entry in this list is 5, store robot#5's data in ith entry of simulation
 
+        self.pool_xcenter = -0.7  #camera calibration
+        self.pool_ycenter = -0.45
+        self.scale = 10.0
+
 
         #filesaving
-        self.save_dir = 'spinleft_realtest'
+        self.save_dir = 'xtravel_2bots_14cm'
         os.makedirs(self.save_dir, exist_ok=True)
+
+    def experiment_to_sim(self, smoothing=0.8):        # Transfers state data from the camera / server to the digital twin simulation
+        transfer_data = [None] * len(self.robot_indices)    #The next 30 or so lines are transferring swarm state for the digital twin, and we need to convert from storage by robot_id, to arrays of length n_robot. It handles the addition of new robots, or the removal of old ones
+                                                    
+        robot_data = self.robot_states.get_all_robots()         #gets data for all robots from the server
+        if not robot_data:
+            time.sleep(self.dt)
+            return None, None, None, False
+        for robot, state in robot_data.items():
+            if "position" not in state:
+                logger.info(f"/nWARNING: Robot {robot} missing position data, skipping/n")
+                return None, None, None, False
+            x, y = state.get("position")
+            x = (x-self.pool_xcenter) * self.scale
+            y = (y-self.pool_xcenter) * self.scale
+
+            omega = state.get("PWM", 0.0) / 255.0    #this is a crude approximation of omega, I'll fix this later. 0.0 handles case where PWM is not found
+
+            try:
+                index = self.robot_indices.index(robot)      #what is the index of this robot id?
+                transfer_data[index] = np.array([x, y, omega])
+            except ValueError:
+                transfer_data.append(np.array([x, y, omega]))            #if this robot id hasn't been indexed yet, append data and give it an idnex
+                self.robot_indices.append(robot)
+
+        
+        transfer_data, self.robot_indices = self.remove_nones(transfer_data, self.robot_indices)   #remove entries without any data, updating the lists appropriately
+        if not transfer_data:
+            logger.info(f"/nWARNING: No transfer data found! /n")
+            time.sleep(self.dt)
+            return None, None, None, False
+
+        transfer_data = np.array(transfer_data)     
+
+        n_robots = len(self.robot_indices)    #current number of robots
+        
+        pos = transfer_data[:, 0:2]          #slice only the x,y coorindates
+        try:
+            vel = (pos - self.env.pos) / self.dt   #calculate velocities from last positions
+        except(ValueError):
+            vel = np.zeros((n_robots,2))        #fallback if n_robots changed during the last step
+        
+        omegas = np.atleast_1d(np.squeeze(transfer_data[:, 2:3]))    #slice only omegas, and ensure the shape is a 1d array
+
+        reward, done = self.env.real_step(n_robots, pos, vel, omegas, smoothing=smoothing)
+        return reward, n_robots, done, True
 
     
     def plot_training_progress(self, save_path='training_progress.png'):
@@ -76,7 +127,7 @@ class Real_Time_RL_Thread(threading.Thread):
         plt.grid(True)
         plt.tight_layout()
         plt.savefig(save_path, dpi=300)
-        plt.show()
+        plt.close()
         logger.info(f"Plot saved to {save_path}")
 
     
@@ -94,6 +145,10 @@ class Real_Time_RL_Thread(threading.Thread):
         return list(new_list1), list(new_list2)
     
 
+
+
+####################################################################################################################################
+
     def run(self):
         for episode in range(self.max_episodes):  # iterate through training episodes
             if self._stop_event.is_set():
@@ -107,52 +162,23 @@ class Real_Time_RL_Thread(threading.Thread):
 
             for step in range(self.max_steps_per_episode):
 
-
-                transfer_data = [None] * len(self.robot_indices)    #The next 30 or so lines are transferring swarm state for the digital twin, and we need to convert from storage by robot_id, to arrays of length n_robot. It handles the addition of new robots, or the removal of old ones
-                                                    
-                robot_data = self.robot_states.get_all_robots()         #gets data for all robots from the server
-                if not robot_data:
-                    time.sleep(self.loop_sleep_s)
-                    continue
-                for robot, state in robot_data.items():
-                    if "position" not in state:
-                        logger.info(f"\nWARNING: Robot {robot} missing position data, skipping\n")
-                        continue
-                    x, y = state.get("position")
-
-                    omega = state.get("PWM", 0.0) / 255.0    #this is a crude approximation of omega, I'll fix this later. 0.0 handles case where PWM is not found
-
-                    try:
-                        index = self.robot_indices.index(robot)      #what is the index of this robot id?
-                        transfer_data[index] = np.array([x+0.8,y,omega])
-                    except ValueError:
-                        transfer_data.append(np.array([x+0.8,y,omega]))            #if this robot id hasn't been indexed yet, append data and give it an idnex
-                        self.robot_indices.append(robot)
-
-                
-                transfer_data, self.robot_indices = self.remove_nones(transfer_data, self.robot_indices)   #remove entries without any data, updating the lists appropriately
-                if not transfer_data:
-                    logger.info(f"\nWARNING: No transfer data found! \n")
-                    time.sleep(self.loop_sleep_s)
+                reward, n_robots, done, store = self.experiment_to_sim(smoothing=0.8)     #updates the current states into the sim environment, and calculates reward. Smoothing reduces noisy camera measurements
+                if(store==False):
                     continue
 
-                transfer_data = np.array(transfer_data)     
-
-                n_robots = len(self.robot_indices)    #current number of robots
+                reward = reward * self.reward_scale
+                if(reward > self.reward_cap):
+                    reward = self.reward_cap
+                elif(reward < -self.reward_cap):
+                    reward = -self.reward_cap
                 
-                pos = transfer_data[:, 0:2]          #slice only the x,y coorindates
-                vel = np.zeros((n_robots, 2))
-                omegas = np.atleast_1d(np.squeeze(transfer_data[:, 2:3]))    #slice only omegas, and ensure the shape is a 1d array
+                episode_reward += reward
 
-                reward, local_rewards, done = self.env.real_step(n_robots, pos, vel, omegas, localr=True)     #updates the current states into the sim environment, and calculates reward
-                episode_reward += float(np.sum(local_rewards))
-
-                # Store transitions for each robot with global and local reward
+                #Store transitions for each robot with global and local reward
                 if((last_obs is not None) and (len(last_obs) == n_robots)):     #only store transitions if every robot has previous observations
                     for i in range(n_robots):
                         next_local_obs = self.env.extract_local_observation(i)
-                        robot_reward = reward * self.global_rweight + local_rewards[i] * self.local_rweight
-
+                        robot_reward = reward
                         self.agent.store_transition(last_obs[i], last_actions[i], robot_reward, next_local_obs, done)
 
                 
@@ -182,20 +208,14 @@ class Real_Time_RL_Thread(threading.Thread):
                 last_obs = observations
                 last_actions = actions
 
-                metrics = None
-                if step % self.train_every == 0:
-                    metrics = self.agent.update()
-
                 if step % self.log_every == 0:
                     for i, pos in enumerate(self.env.pos):   #iterate over position of each robot
                         logger.info(
-                                f"[RL] robot={self.robot_indices[i]} x={pos[0]:.3f} y={pos[1]:.3f} pwm={self.env.omega[i]*255.0} "
-                                f"action={last_actions[i]:.3f}  reward={local_rewards[i]:.2f} buffer={len(self.agent.replay_buffer)} "
+                                f"\n[RL] robot={self.robot_indices[i]} x={pos[0]:.3f} y={pos[1]:.3f} pwm={self.env.omega[i]*255.0} "
+                                f"action={last_actions[i]:.3f}  reward={reward:.2f} buffer={len(self.agent.replay_buffer)} \n"
                             )  
-                    if metrics is not None:
-                        pass
 
-                time.sleep(self.loop_sleep_s)    #give cpu back to other threads until next timestep
+                time.sleep(self.dt)    #give cpu back to other threads until next timestep
 
             self.episode_rewards.append(episode_reward)
             avg_reward = float(np.mean(self.episode_rewards[-self.score_averaging_window:]))
@@ -203,11 +223,12 @@ class Real_Time_RL_Thread(threading.Thread):
 
             if avg_reward > self.best_avg_reward:
                 self.best_avg_reward = avg_reward
-                self.best_episode = episode
+                save_path = f"./{self.save_dir}/_ep{episode}.pth"
+                self.agent.save(save_path)
 
             logger.info(
-                f"episode: {episode} episode_reward: {episode_reward:.2f} "
-                f"avg_reward({self.score_averaging_window}): {avg_reward:.2f}"
+                f"\n\n ######################################### episode: {episode} episode_reward: {episode_reward:.2f} "
+                f"avg_reward({self.score_averaging_window}): {avg_reward:.2f} \n\n"
             )
 
         self._stop_event.set()

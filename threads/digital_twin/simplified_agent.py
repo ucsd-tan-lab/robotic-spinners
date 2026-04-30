@@ -87,7 +87,7 @@ class SimplifiedAgent:
         self.target_critic.load_state_dict(self.critic.state_dict())
 
         # Optimizers
-        self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=5e-3)           #lr learning rates
+        self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=5e-3)           #lr learning rates 5e-3
         self.critic_optimizer = torch.optim.Adam(self.critic.parameters(), lr=5e-3)
 
         # Replay buffer
@@ -96,7 +96,7 @@ class SimplifiedAgent:
         self.buffer_limit = 1_000_000
 
         # RL hyperparameters
-        self.gamma = 0.99
+        self.gamma = 0.9
         self.tau = 1e-3 
 
     # --------------------------------------------------------
