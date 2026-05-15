@@ -37,7 +37,7 @@ main_to_mqtt_queue = Queue()    # Collects current states from robots
 stop_threads = threading.Event()
 stop_process = multiprocessing.Event()
 threads = []
-enable_real_time_rl = False    # Set True if we want real time reinforcement learning
+enable_real_time_rl = True    # Set True if we want real time reinforcement learning
 
 if __name__ == "__main__":
     logger.info("*************************************")

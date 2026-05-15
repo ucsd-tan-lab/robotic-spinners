@@ -26,7 +26,7 @@ class Data_Processor_Thread(threading.Thread):
         
         logger.info("Data Processor thread started")
         while not self._stop_event.is_set():
-            # data: {ID: {"position": (x, y, z)}, "global": {"com": (com_x, com_y), "com_vel": (com_vel_x, com_vel_y)}}
+            # data: {ID: {"position": (x, y), "angle": (theta)}, "global": {"com": (com_x, com_y), "com_vel": (com_vel_x, com_vel_y)}}
             while not self.camera_q.empty():
                 data = self.camera_q.get()
                 for key in data.keys():
@@ -35,6 +35,8 @@ class Data_Processor_Thread(threading.Thread):
                         self.robot_states.update_global("com_vel", data[key]["com_vel"])
                     else:
                         self.robot_states.update_state(key, "position", data[key]["position"])
+                        self.robot_states.update_state(key, "angle", data[key]["angle"])
+            
             while not self.mqtt_q.empty():
                 data = ast.literal_eval(self.mqtt_q.get())
                 if "status" in data:

@@ -96,7 +96,10 @@ class CameraProcess(Process):
                     cv.putText(frame, f"ID:{tag_id}", (pts[0][0], pts[0][1] - 10),
                     cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
                     
-                    tag_data[tag_id] = {"position": (x_m, y_m)}
+                    tag_data[tag_id] = {
+                        "position": (x_m, y_m),
+                        "angle": yaw
+                    }
                 
                 positions = np.array([v["position"] for v in tag_data.values() if "position" in v])
                 if positions.shape[0]:

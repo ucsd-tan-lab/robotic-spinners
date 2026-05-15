@@ -52,12 +52,12 @@ class XTravel_SwarmTrainer:
         # Training parameters
         self.max_episodes = max_episodes
         self.score_averaging_window = 3
-        self.max_steps_per_episode = 1000
+        self.steps_per_ep = 1000
         self.global_rweight = 1.0
         self.local_rweight = 0.0
 
         # Noise schedule
-        self.bias_start = 0.3   # very exploratory
+        self.bias_start = 0.5   # very exploratory
         self.bias_end = 0.0
         self.decay_rate = 5.0  # larger = faster decay
         self.bias_scale = self.bias_start
@@ -67,6 +67,9 @@ class XTravel_SwarmTrainer:
         # Tracking
         self.episode_rewards = []
         self.avg_rewards = []
+        self.best_avg_reward = 0.0
+        
+
 
         #filesaving
         self.save_dir = save_dir
@@ -82,9 +85,9 @@ class XTravel_SwarmTrainer:
         for episode in range(self.max_episodes): #iterate through training episodes
 
             self.env.reset()   #reset the environment
-            episode_reward = 0
+            episode_reward = 0.0
 
-            for step in range(self.max_steps_per_episode):
+            for step in range(self.steps_per_ep):
                 #each bot selects it's own action using a decentralized actor
                 actions = []
                 current_observations = []
@@ -102,11 +105,6 @@ class XTravel_SwarmTrainer:
 
                 # Step environment
                 reward, done = self.env.sim_step(actions)
-                if(step%1000 ==0):
-                    print(self.action_biases)
-                    print(actions)
-                    print(self.env.omega)
-                    print("\n")
                 episode_reward += reward
             
                 
@@ -129,7 +127,7 @@ class XTravel_SwarmTrainer:
                     for _ in range(2):  # Update twice per step
                         self.agent.update()
 
-                if(step%50 ==0):
+                if(step%20 ==0):
                     self.action_biases = self.rng.uniform(-self.bias_scale, self.bias_scale, self.n_robots)  #periodically reset biases
 
                 if done:
@@ -141,6 +139,16 @@ class XTravel_SwarmTrainer:
             avg_reward = np.mean(self.episode_rewards[-self.score_averaging_window:])  # moving avg
             self.avg_rewards.append(avg_reward)
 
+            # Save best model whenever the running average improves.
+            already_savedvid = False
+            if avg_reward > self.best_avg_reward:
+                self.best_avg_reward = avg_reward
+                best_save_path = save_path.replace('.pth', '_best.pth')
+                self.agent.save(best_save_path)
+                print(f"New best avg reward: {self.best_avg_reward:.2f}. Saved to {best_save_path}")
+                #self.generate_test_video(save_path=f'{self.save_dir}/Episode_{episode}.mp4', n_steps=self.steps_per_ep, render_freq=5)
+                #already_savedvid = True
+
             print(f"Episode {episode:3d} | Reward: {episode_reward:6.2f} | Avg over past 100 episdoes: {avg_reward:6.2f} | Bias Scale: {self.bias_scale:.3f}")
 
 
@@ -148,17 +156,16 @@ class XTravel_SwarmTrainer:
             progress = episode / self.max_episodes
             self.bias_scale = self.bias_end + (self.bias_start - self.bias_end) * np.exp(-self.decay_rate * progress)
 
-            # Save model periodically
-            if(episode % 1 == 0 and episode > 0):
-                self.agent.save(save_path.replace('.pth', f'_ep{episode}.pth'))
-                self.generate_test_video(save_path=f'{self.save_dir}/Episode_{episode}.mp4', n_steps=3000, render_freq=5)
+            # Generate videos
+            if(episode % 2 == 0 and episode > 0 and not already_savedvid):  #save a video every 5 episodes
+                self.generate_test_video(save_path=f'{self.save_dir}/Episode_{episode}.mp4', n_steps=self.steps_per_ep, render_freq=5)
 
         # Save final model
         self.agent.save(save_path)
         print(f"Training completed in {time.time()-start_time:.2f}s. Model saved to {save_path}")
 
         print("Generating final test video")
-        self.generate_test_video(save_path=f'{self.save_dir}/FinalTest.mp4', n_steps=3000, render_freq=10)
+        self.generate_test_video(save_path=f'{self.save_dir}/FinalTest.mp4', n_steps=self.steps_per_ep, render_freq=5)
 
         return self.episode_rewards, self.avg_rewards
 
@@ -188,44 +195,48 @@ class XTravel_SwarmTrainer:
         com_history = []
         omegas_history = []
         thetas_history = []
-        episode_reward = 0.0
+        fpows_history = []
+        rewards_history = []
 
         self.env.reset()
         for step in range(n_steps):
-                if(step % render_freq == 0):
-                    positions_history.append(self.env.pos.copy())
-                    com_history.append(np.mean(self.env.pos, axis=0))
-                    omegas_history.append(self.env.omega.copy())
-                    thetas_history.append(self.env.thetas.copy())
-                
-                #each bot selects it's own action using a decentralized actor
-                actions = []
+            positions_history.append(self.env.pos.copy())
+            com_history.append(np.mean(self.env.pos, axis=0))
+            omegas_history.append(self.env.omega.copy())
+            thetas_history.append(self.env.thetas.copy())
+            fpows_history.append(self.env.fpow.copy())
+        
+            #each bot selects it's own action using a decentralized actor
+            actions = []
 
-                for i in range(self.n_robots):
-                    observation = self.env.extract_local_observation(i)
-                    action = self.agent.select_action(observation)
-                    actions.append(action)
-                
-                actions = np.array(actions, dtype=np.float32) + self.action_biases
-                actions = np.clip(actions, -1.0, 1.0)
+            for i in range(self.n_robots):
+                observation = self.env.extract_local_observation(i)
+                action = self.agent.select_action(observation)
+                actions.append(action)
+            
+            actions = np.array(actions, dtype=np.float32) + self.action_biases
+            actions = np.clip(actions, -1.0, 1.0)
 
-                # Step environment
-                reward, done = self.env.sim_step(actions)  
-                episode_reward += reward
+            # Step environment
+            reward, done = self.env.sim_step(actions)  
+            rewards_history.append(reward)
 
-                if done:
-                    break
+            if(step%20 ==0):
+                self.action_biases = self.rng.uniform(-self.bias_scale, self.bias_scale, self.n_robots)  #periodically reset biases
+
+            if done:
+                break
         
         # Save history data for later analysis
         data_path = os.path.splitext(save_path)[0] + "_data.npz"
-        np.savez(data_path, positions=positions_history, com=com_history, omegas=omegas_history)
+        np.savez(data_path, positions=positions_history, com=com_history, omegas=omegas_history, fpows=fpows_history, rewards=rewards_history)
         print(f'Saved trajectories to {data_path}')
-
         print('Finished simulating test run, now animating...')
 
         frame_dt = self.env.dt * render_freq
-    
-        self.env.generate_video(positions_history, com_history, omegas_history, thetas_history, frame_dt, save_path)
+        cum_rewards = np.cumsum(rewards_history)     #cumulative sum so we can see rewards build up over time
+
+        self.env.generate_video(positions_history[::render_freq], com_history[::render_freq], thetas_history[::render_freq], fpows_history[::render_freq], frame_dt, save_path, ep_rewards=cum_rewards[::render_freq])
 
 
 
@@ -237,8 +248,8 @@ def main():
 
     # Training parameters
     n_robots = 2
-    max_episodes = 10
-    save_dir = "threads/digital_twin/x_travel_2bot_baseline"
+    max_episodes = 5
+    save_dir = "threads/digital_twin/testing_fpows"
     load_path=None#"twobots_ep9.pth"
     seed = 15
 
@@ -247,10 +258,10 @@ def main():
 
 
     # Train
-    trainer.train(save_path=f'{trainer.save_dir}/twobot.pth')
+    trainer.train(save_path=f'{save_dir}/twobot.pth')
 
     # Plot progress
-    trainer.plot_training_progress(f'{trainer.save_dir}/twobot.png')
+    trainer.plot_training_progress(f'{save_dir}/twobot.png')
 
 
 
