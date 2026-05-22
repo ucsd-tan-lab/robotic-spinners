@@ -44,17 +44,10 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         self.reset_physics(pos, vel, omega)
 
     
-    def real_step(self, n_robots, pos, vel, omega, fpow, theta, smoothing=0.8, localr=False):      #directly update physics environment using known robot state from the real system
+    def real_step(self, n_robots, pos, vel, omega, fpow, theta, localr=False):      #directly update physics environment using known robot state from the real system
 
-        if(self.n_robots == n_robots):
-            smooth_pos = (smoothing * self.pos) + (1-smoothing) * pos
-            smooth_vel = (smoothing * self.vel) + (1-smoothing) * vel
-            smooth_omega = (smoothing * self.omega) + (1-smoothing) * omega
-
-            self.reset_physics(smooth_pos, smooth_vel, smooth_omega, fpow, theta, reset_t=False)
-        else:    
-            self.n_robots = n_robots
-            self.reset_physics(pos, vel, omega, fpow, theta, reset_t=False)
+        self.n_robots = n_robots
+        self.reset_physics(pos, vel, omega, fpow, theta, reset_t=False)           
 
         done = self.check_done()
         reward = self.compute_reward()
@@ -112,10 +105,10 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         Extract local observation for a robot. Returns angular momentum distribution per sector, plus it's own angular velocity.
         """
         robot_pos = self.pos[robot_id]
-        robot_omega = self.omega[robot_id]
         
         nearby_pos = []     #positions of nearby robots
         nearby_omega  = []   #omega of nearby robots
+        nearby_fpow = []
 
         for j in range(self.n_robots):
             if j == robot_id:
@@ -124,9 +117,9 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
             dist = np.linalg.norm(displacement)
             if dist <= (self.sensing_range+self.radius):
                 nearby_pos.append(displacement)
-                nearby_omega.append(self.omega[j])
+                nearby_fpow.append(self.fpow[j])
 
-        neighbor_obs = get_sector_counts(nearby_pos, nearby_omega, self.radius, self.angle_bins, self.r_bins) #returns a vector representing the angular momentum in each sector
+        neighbor_obs = get_sector_counts(nearby_pos, nearby_fpow, self.radius, self.angle_bins, self.r_bins) #returns a vector representing the angular momentum in each sector
         return neighbor_obs
 
     def check_done(self):   

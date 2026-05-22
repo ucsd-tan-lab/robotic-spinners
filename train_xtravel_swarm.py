@@ -157,7 +157,7 @@ class XTravel_SwarmTrainer:
             self.bias_scale = self.bias_end + (self.bias_start - self.bias_end) * np.exp(-self.decay_rate * progress)
 
             # Generate videos
-            if(episode % 2 == 0 and episode > 0 and not already_savedvid):  #save a video every 5 episodes
+            if(episode % 3 == 0 and episode > 0 and not already_savedvid):  #save a video every 5 episodes
                 self.generate_test_video(save_path=f'{self.save_dir}/Episode_{episode}.mp4', n_steps=self.steps_per_ep, render_freq=5)
 
         # Save final model
@@ -247,9 +247,9 @@ def main():
     print(f"Using device: {device}")
 
     # Training parameters
-    n_robots = 2
-    max_episodes = 5
-    save_dir = "threads/digital_twin/testing_fpows"
+    n_robots = 5
+    max_episodes = 10
+    save_dir = "threads/digital_twin/5bots_baseline"
     load_path=None#"twobots_ep9.pth"
     seed = 15
 

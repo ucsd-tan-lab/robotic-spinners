@@ -9,7 +9,7 @@ from threads.digital_twin.physics_environment import PhysicsEnvironment
 
 if __name__ == "__main__":
     
-    filelist = ['xtravel_2bots_14cm_ep1.npz']
+    filelist = ['training_trajs_csvtest.npz']
 
     for file in filelist:
         data = np.load(file)
@@ -27,3 +27,5 @@ if __name__ == "__main__":
         phys_env = PhysicsEnvironment(n_robots)
         phys_env.generate_video(positions, com, thetas, fpows, frame_dt, save_path)     #frame_dt is in seconds
         print(f'Vid generated for {root}')
+
+

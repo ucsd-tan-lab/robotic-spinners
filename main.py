@@ -37,7 +37,12 @@ main_to_mqtt_queue = Queue()    # Collects current states from robots
 stop_threads = threading.Event()
 stop_process = multiprocessing.Event()
 threads = []
-enable_real_time_rl = True    # Set True if we want real time reinforcement learning
+
+
+enable_real_time_rl = True  # Set True if we want real time reinforcement learning. Set False if you want to run controllable bots as usual. -Andrew
+pool_cen_x = 0.0        #calibrations
+pool_cen_y = 0.0
+pool_scale = 22.0
 
 if __name__ == "__main__":
     logger.info("*************************************")
@@ -49,7 +54,7 @@ if __name__ == "__main__":
         threads.append(MQTT_Thread(main_to_mqtt_queue, mqtt_to_main_queue, stop_threads))
         threads.append(Data_Processor_Thread(robot_states, mqtt_to_main_queue, camera_to_main_queue, stop_threads))
         if(enable_real_time_rl):
-            threads.append(Real_Time_RL_Thread(robot_states, main_to_mqtt_queue, stop_threads))
+            threads.append(Real_Time_RL_Thread(robot_states, main_to_mqtt_queue, stop_threads, pool_cen_x, pool_cen_y, pool_scale))
             logger.info("Reinforcement learning thread activating...")
         for thread in threads:
             thread.start()
