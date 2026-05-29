@@ -3,6 +3,7 @@ from scipy.integrate import solve_ivp
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 import matplotlib.animation as animation
+from collections import deque
 
 
 class PhysicsEnvironment():
@@ -14,11 +15,11 @@ class PhysicsEnvironment():
     def __init__(self, n_robots):
         # Environment parameters
         self.n_robots = n_robots
-        self.dt = 0.02
+        self.dt = 0.1
 
         #Physical parameters
-        self.alpha = 4.0    #attraction ~0.7
-        self.beta = 0.5     #magnetic repulsion
+        self.alpha = 0.1    #attraction ~0.7
+        self.beta = 0.0     #magnetic repulsion
         self.cutoff = 10.0
         self.R0 = 0.25      #location of magnets
         self.f0 = 0.0 #1.0      #transverse force ~0.15
@@ -26,13 +27,13 @@ class PhysicsEnvironment():
         self.domega = 1.0 * self.dt    #max step omega can take is dw/dt * simulation step
 
         #Collision handling parameters. These two should be related by rotational inertia of robot.
-        self.roll_factor = 0.02            
-        self.counter_omega_factor = 0.02
+        self.roll_factor = 0.05            
+        self.counter_omega_factor = 0.2
 
         # Robot parameters
         self.radius = 1.0
         self.mass = 1.0
-        self.damping = 0.95   # linear drag coefficient
+        self.damping = 0.1   # quadratic drag coefficient
 
         # State variables
         self.pos = None      # [n_robots, 2]
@@ -103,8 +104,8 @@ class PhysicsEnvironment():
                     forces[i] += Fr_i * rhat + Ft_i * perp
                     forces[j] -= Fr_j * rhat + Ft_j * perp  #subtract since rhat and perp are reversed
         
-        # Linear drag
-        forces -= self.damping * vel
+        #Quadratic drag
+        forces -= self.damping * np.linalg.norm(vel) * vel
 
         return forces
 
@@ -146,8 +147,8 @@ class PhysicsEnvironment():
                     
                     # Prevent overlap
                     overlap = 2 * self.radius - dist
-                    dpos[i] += -(0.5 * overlap + self.radius/50.0) * n_vec       #extra value for a slight bounce back
-                    dpos[j] += (0.5 * overlap + self.radius/50.0) * n_vec
+                    dpos[i] += -(0.5 * overlap + self.radius/100.0) * n_vec       #extra value for a slight bounce back
+                    dpos[j] += (0.5 * overlap + self.radius/100.0) * n_vec
 
                     # Standard collision response
                     vi = self.vel[i].copy()
@@ -210,7 +211,7 @@ class PhysicsEnvironment():
     # Test utility
     ###########################################################################
 
-    def test_physics(self, n_steps=500, render_freq=5, save_path='physics_test.mp4'):
+    def test_physics(self, n_steps=500, exp_fpows = None, pool_rad=None, render_freq=5, save_path='physics_test.mp4'):
         """
         Run a pure physics simulation to visually inspect dynamics.
         No learning, no rewards. Saves an mp4 video.
@@ -229,123 +230,154 @@ class PhysicsEnvironment():
                 omegas_history.append(self.omega.copy())
                 thetas_history.append(self.thetas.copy())
                 fpows_history.append(self.fpow.copy())
+
+            if(exp_fpows is not None):
+                self.fpow = exp_fpows[step]
+
             self.step_physics()
         print('Test physics simulation finished. Now animating...')
         frame_dt = self.dt * render_freq
-        self.generate_video(positions_history, com_history, thetas_history, fpows_history, frame_dt, save_path)
+        self.generate_video(positions_history, com_history, thetas_history, fpows_history, frame_dt, save_path, pool_rad=pool_rad)
 
 
 
+    def generate_video(self, positions_history, com_history, thetas_history, fpows_history, frame_dt, save_path, ep_rewards=None, target_location=None, team_colors=None, pool_rad=None, speedup=3.0):      #frame_dt is in seconds
+            positions_history = np.array(positions_history)
+            com_history = np.array(com_history)
+            thetas_history = np.array(thetas_history)
+            fpows_history = np.array(fpows_history)
+            if ep_rewards is None:
+                ep_rewards = np.zeros(len(positions_history))
+            else:
+                ep_rewards = np.array(ep_rewards)
+            
 
-    def generate_video(self, positions_history, com_history, thetas_history, fpows_history, frame_dt, save_path, ep_rewards=None, target_location=None, team_colors = None):      #frame_dt is in seconds
-        positions_history = np.array(positions_history)
-        com_history = np.array(com_history)
-        thetas_history = np.array(thetas_history)
-        fpows_history = np.array(fpows_history)
-        if ep_rewards is None:
-            ep_rewards = np.zeros(len(positions_history))
-        else:
-            ep_rewards = np.array(ep_rewards)
-        
+            # Create animation
+            fig, ax = plt.subplots(figsize=(8, 8))
+            ax.set_aspect('equal')
+            ax.grid(True, alpha=0.3)
 
-        # Create animation
-        fig, ax = plt.subplots(figsize=(8, 8))
-        ax.set_aspect('equal')
-        ax.grid(True, alpha=0.3)
+            all_pos = positions_history.reshape(-1, 2)
+            pad = 2.0
 
-        all_pos = positions_history.reshape(-1, 2)
-        pad = 2.0
-
-        if(target_location is not None):
-            xs = np.concatenate([all_pos[:, 0], [target_location[0]]])
-            ys = np.concatenate([all_pos[:, 1], [target_location[1]]])
-        else:
-            xs = all_pos[:, 0]
-            ys = all_pos[:, 1]
-        ax.set_xlim(xs.min() - pad, xs.max() + pad)
-        ax.set_ylim(ys.min() - pad, ys.max() + pad) #set axis limits so we can see everything
-
-        if(target_location is not None):
-            target_pin = ax.plot([target_location[0]],[target_location[1]], linestyle = 'None', marker='*', markersize=18, color='gold', markeredgecolor='k',zorder=10)
-
-        if team_colors is None:
-            team_colors = ['black'] * self.n_robots
-
-        
-
-        robot_circles = []
-        robot_rotations = []
-
-        for i in range(self.n_robots):
-            circle = Circle((0, 0), self.radius, alpha=0.8, edgecolor=team_colors[i], linewidth=2)
-            ax.add_patch(circle)
-            robot_circles.append(circle)
-            rotation_line, = ax.plot([], [], 'b-', linewidth=2, alpha=0.7)
-            robot_rotations.append(rotation_line)               #Line displaying current angular position
-
-        com_trail, = ax.plot([], [], 'r--', linewidth=2, alpha=0.6)
-        com_marker, = ax.plot([], [], 'r*', markersize=12)
-
-        info_text = ax.text(0.02, 0.98, '', transform=ax.transAxes,
-                            verticalalignment='top', fontsize=11,
-                            bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.9))
-
-        def animate(frame):
-            for i in range(self.n_robots):
-                pos = positions_history[frame, i]
-                robot_circles[i].center = pos
-
-                # Color by fpow
-                w = fpows_history[frame, i]
-                w_norm = np.clip(w, 0.0, 1.0)
-                robot_circles[i].set_facecolor(tuple(plt.cm.plasma(w_norm)))
-                robot_circles[i].set_edgecolor(team_colors[i])   #in case matplotlib overrides
+            # Draw pool circle and set camera bounds appropriately
+            if pool_rad is not None:
+                pool_circle = Circle((0, 0), pool_rad, facecolor='none', edgecolor='black', linewidth=2, zorder=1)
+                ax.add_patch(pool_circle)
                 
-                #Rotation line
-                theta = thetas_history[frame, i]
-                line_length = self.radius * 0.8
-                end_x = line_length * np.cos(theta)
-                end_y = line_length * np.sin(theta)
-                robot_rotations[i].set_data([pos[0]+end_x, pos[0]-end_x], [pos[1]-end_y, pos[1]+end_y])
+                # Center the camera on the pool and ensure we see all of it plus the padding
+                ax.set_xlim(-pool_rad - pad, pool_rad + pad)
+                ax.set_ylim(-pool_rad - pad, pool_rad + pad)
+            else:
+                # Fallback to original framing based on history positions
+                if(target_location is not None):
+                    xs = np.concatenate([all_pos[:, 0], [target_location[0]]])
+                    ys = np.concatenate([all_pos[:, 1], [target_location[1]]])
+                else:
+                    xs = all_pos[:, 0]
+                    ys = all_pos[:, 1]
+                ax.set_xlim(xs.min() - pad, xs.max() + pad)
+                ax.set_ylim(ys.min() - pad, ys.max() + pad) #set axis limits so we can see everything
 
-            com = com_history[frame]
-            com_trail.set_data(com_history[:frame+1, 0], com_history[:frame+1, 1])
-            com_marker.set_data([com[0]], [com[1]])
+            if(target_location is not None):
+                target_pin = ax.plot([target_location[0]],[target_location[1]], linestyle = 'None', marker='*', markersize=18, color='gold', markeredgecolor='k',zorder=10)
 
-            info_text.set_text(
-                f'Step: {frame}/{len(positions_history)-1}'
-                f' T(s): {frame*frame_dt:.2f}'
-                f' Cum_reward: {ep_rewards[frame]:.2f}'                   
-            )                                                                           
+            if team_colors is None:
+                team_colors = ['black'] * self.n_robots
 
-            return robot_circles + robot_rotations + [com_trail, com_marker, info_text]
+            robot_circles = []
+            robot_rotations = []
+            robot_trails = []
+            
+            # Calculate trailing frame history length equivalent to 60s of true time
+            trail_len_frames = int(round(30.0 / frame_dt))
+            # Keep track of recent positions for each robot
+            robot_histories = [deque(maxlen=trail_len_frames) for _ in range(self.n_robots)]
+            com_history_deque = deque(maxlen=trail_len_frames)
 
-        #skip frames to save time
-        anim = animation.FuncAnimation(fig, animate, frames=len(positions_history), interval= 1000*frame_dt, blit=True)
+            for i in range(self.n_robots):
+                circle = Circle((0, 0), self.radius, alpha=0.8, edgecolor=team_colors[i], linewidth=2)
+                ax.add_patch(circle)
+                robot_circles.append(circle)
+                rotation_line, = ax.plot([], [], 'k-', linewidth=3, alpha=0.7)          #k- is a solid black line
+                robot_rotations.append(rotation_line)               #Line displaying current angular position
+                
+                # Faint trails that fade over time
+                trail_line, = ax.plot([], [], color=team_colors[i], linestyle='-', linewidth=1.5, alpha=0.2, zorder=2)
+                robot_trails.append(trail_line)
 
-        # Save mp4
-        try:
-            Writer = animation.writers['ffmpeg']
-            writer = Writer(fps= 1.0 // frame_dt, bitrate=1800)
-            anim.save(save_path, writer=writer)
-            print(f'{save_path} saved successfully.')
-        except Exception as e:
-            print(f'Failed to save mp4: {e}')
+            com_trail, = ax.plot([], [], 'r--', linewidth=2, alpha=0.4, zorder=2)
+            com_marker, = ax.plot([], [], 'r*', markersize=12)
 
-        plt.close(fig)
+            info_text = ax.text(0.02, 0.98, '', transform=ax.transAxes,
+                                verticalalignment='top', fontsize=11,
+                                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.9))
+
+            def animate(frame):
+                for i in range(self.n_robots):
+                    pos = positions_history[frame, i]
+                    robot_circles[i].center = pos
+
+                    # Color by fpow
+                    w = fpows_history[frame, i]
+                    w_norm = np.clip(w, 0.0, 1.0)
+                    robot_circles[i].set_facecolor(tuple(plt.cm.plasma(w_norm)))
+                    robot_circles[i].set_edgecolor(team_colors[i])   #in case matplotlib overrides
+                    
+                    # Rotation line
+                    theta = thetas_history[frame, i]
+                    line_length = self.radius * 0.8
+                    end_x = line_length * np.cos(theta)
+                    end_y = line_length * np.sin(theta)
+                    robot_rotations[i].set_data([pos[0]+end_x, pos[0]-end_x], [pos[1]-end_y, pos[1]+end_y])
+                    
+                    # Update trail data
+                    robot_histories[i].append(pos)
+                    trail_pts = np.array(robot_histories[i])
+                    robot_trails[i].set_data(trail_pts[:, 0], trail_pts[:, 1])
+
+                com = com_history[frame]
+                com_history_deque.append(com)
+                com_trail_pts = np.array(com_history_deque)
+                com_trail.set_data(com_trail_pts[:, 0], com_trail_pts[:, 1])
+                com_marker.set_data([com[0]], [com[1]])
+
+                info_text.set_text(
+                    f'Step: {frame}/{len(positions_history)-1}'
+                    f' T(s): {frame*frame_dt:.2f}'
+                    f' Cum_reward: {ep_rewards[frame]:.2f}'                                     
+                )                                                                                 
+
+                return robot_circles + robot_rotations + robot_trails + [com_trail, com_marker, info_text]
+
+            #skip frames to save time
+            # Incorporate the speedup factor into the live playback interval
+            anim = animation.FuncAnimation(fig, animate, frames=len(positions_history), interval=(1000 * frame_dt) / speedup, blit=True)
+
+            # Save mp4
+            try:
+                Writer = animation.writers['ffmpeg']
+                # Incorporate speedup factor into the saved video frame rate
+                writer = Writer(fps=(1.0 // frame_dt) * speedup, bitrate=1800)
+                anim.save(save_path, writer=writer)
+                print(f'{save_path} saved successfully.')
+            except Exception as e:
+                print(f'Failed to save mp4: {e}')
+
+            plt.close(fig)
     
 
 ############################################################################# main method 
 def main():
     phys_env_1 = PhysicsEnvironment(n_robots=8)
 
-    init_pos = np.array([[0,0], [2,0], [5,0], [7,0], [12,0], [13,2], [15,0], [17,0]])
-    init_vel = init_pos * -0.5 #np.zeros((phys_env_1.n_robots,2))
+    init_pos = np.array([[0,0], [2,0], [5,10], [7,0], [12,0], [13,2], [15,-8], [17,0]])
+    init_vel = np.zeros((phys_env_1.n_robots,2))
     init_w = np.zeros(phys_env_1.n_robots)
     
-    init_fpow = np.ones(phys_env_1.n_robots)*0.2
-    init_fpow [-1] = 1.0
-    init_fpow [0] = 1.0
+    init_fpow = np.ones(phys_env_1.n_robots)
+    init_fpow [-1] = 0.0
+    init_fpow [0] = 0.0
 
     # init_pos = np.array([[0,0], [3,0]])
     # init_vel = np.array([[2.0, 0], [-2.0, 0]])
@@ -353,29 +385,9 @@ def main():
     # init_fpow = np.array([1.0, 1.0])
 
     phys_env_1.reset_physics(init_pos, init_vel, init_w, init_fpow)
-    phys_env_1.test_physics(n_steps=2000, render_freq=5,  save_path='cantheyroll.mp4')
+    phys_env_1.test_physics(n_steps=2000, render_freq=1, save_path='low_drag.mp4')
 
 
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
-def reset_physics(self, pos, vel, omega, theta=None, reset_t = True):
-    """
-    Initialize physics state with prescribed values.
-    """
-    self.pos = np.array(pos, dtype=float)
-    self.vel = np.array(vel, dtype=float)
-    self.omega = np.array(omega, dtype=float)
-    if(theta is not None):
-        self.thetas = np.array(theta, dtype=float)
-    else:
-        self.thetas = np.zeros(self.n_robots)
-    if(reset_t):
-        self.t = 0.0
