@@ -96,7 +96,7 @@ class SimplifiedAgent:
         self.buffer_limit = 1_000_000
 
         # RL hyperparameters
-        self.gamma = 0.9
+        self.gamma = 0.98
         self.tau = 1e-3 
 
     # --------------------------------------------------------
@@ -236,9 +236,11 @@ class SimplifiedAgent:
         }, filepath)
 
     def load(self, filepath):
-        checkpoint = torch.load(filepath, map_location=self.device)
-
-        self.actor.load_state_dict(checkpoint['actor_state_dict'])
-        self.critic.load_state_dict(checkpoint['critic_state_dict'])
-        self.target_actor.load_state_dict(checkpoint['target_actor_state_dict'])
-        self.target_critic.load_state_dict(checkpoint['target_critic_state_dict'])
+        try:
+            checkpoint = torch.load(filepath, map_location=self.device)
+            self.actor.load_state_dict(checkpoint['actor_state_dict'])
+            self.critic.load_state_dict(checkpoint['critic_state_dict'])
+            self.target_actor.load_state_dict(checkpoint['target_actor_state_dict'])
+            self.target_critic.load_state_dict(checkpoint['target_critic_state_dict'])
+        except:
+            print('Issue loading model from the .pth file. Check that the observation dimensions are the same!')

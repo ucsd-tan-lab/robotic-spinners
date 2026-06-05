@@ -31,11 +31,11 @@ class Data_Processor_Thread(threading.Thread):
             while not self.camera_q.empty():
                 data = self.camera_q.get()
                 for key in data.keys():
-                    if key == "global":
-                        self.robot_states.update_global("com", data[key]["com"])
+                    if key == "global": 
+                        self.robot_states.update_global("com", data[key]["com"])            #global states of the swarm
                         self.robot_states.update_global("com_vel", data[key]["com_vel"])
                     else:
-                        self.robot_states.update_state(key, "position", data[key]["position"])
+                        self.robot_states.update_state(key, "position", data[key]["position"])   #local states for each robot   
                         self.robot_states.update_state(key, "angle", data[key]["angle"])
             
             while not self.mqtt_q.empty():
@@ -45,7 +45,7 @@ class Data_Processor_Thread(threading.Thread):
                 elif "angular" in data:
                     self.robot_states.update_state(int(data["id"]), "angular", data["angular"])         #not yet used
                 elif "PWM" in data:
-                    self.robot_states.update_state(int(data["id"]), "PWM", data["PWM"])   
+                    self.robot_states.update_state(int(data["id"]), "PWM", data["PWM"])         #PWM for each robot
                 else:
                     print("Unknown Message???")
 

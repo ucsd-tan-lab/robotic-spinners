@@ -9,7 +9,7 @@ import pandas as pd
 #Csv files are in this format: timestamp,tag_id,x_position,y_position,angle,PWM
 
 
-def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec: float, sampling_dt: float = 0.1):
+def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec: float, valid_robot_ids: list, sampling_dt: float = 0.1):
     """Extracts asynchronous robot trajectory data into uniform numpy arrays using forward fill.
 
     Parameters:
@@ -25,6 +25,8 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
     """
     # 1. Load data and parse timestamps
     df = pd.read_csv(file_path, parse_dates=["timestamp"])
+
+    df = df[df["tag_id"].isin(valid_robot_ids)] #Keep only valid robot IDs to eliminate phantom camera detections
 
     # 2. Filter data by the requested time window
     start_dt = pd.to_datetime(time_start)
@@ -68,7 +70,7 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
     #    and then slice out ONLY the uniform grid slots you want.
     resampled_df = pivot_df.reindex(combined_index).ffill().bfill().loc[uniform_grid]
 
-    # 6. Extract into the requested NumPy shapes
+    # 6. Extract into NumPy shapes
     n_steps = len(uniform_grid)
 
     # positions shape: (# steps, N_robots, 2)
@@ -88,51 +90,77 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
     return positions, angles, pwms, n_robots
 
 
+def generate_smoothed_video(positions, angles, fpows, n_robots, pool_rad, file):
+    smooth_positions = np.zeros_like(positions)
+    smooth_vels = np.zeros_like(positions)
+    smooth_omegas = np.zeros_like(angles)
+
+    smooth_positions[0] = positions[0]      #we can't smooth out positions if there is no previous timestep
+
+    for i in range(1, len(positions)):
+
+        s_pos, s_vel, s_omega, _, _ = Real_Time_RL_Thread.calc_and_smooth(True, n_robots, positions[i], fpows[i], angles[i], smooth_positions[i-1], smooth_vels[i-1], smooth_omegas[i-1], angles[i-1], smoothing, dt)
+        smooth_positions[i] = s_pos
+        smooth_vels[i] = s_vel
+        smooth_omegas[i] = s_omega
+
+    smooth_com = np.mean(smooth_positions, axis=1)     #calculate center of mass
+
+    root, ext = os.path.splitext(file)
+    save_path = f"{root}_{j}.mp4"
+
+    phys_env = PhysicsEnvironment(n_robots)
+    phys_env.generate_video(smooth_positions, smooth_com, angles, fpows, dt, save_path, pool_rad=pool_rad)     #frame_dt is in seconds
+    print(f'Vid generated for {root}_{j}')
+
+
+def generate_sim_prediction(init_pos, init_angle, fpows, pool_rad, n_robots):
+    
+    root, ext = os.path.splitext(file)
+    save_path = f"{root}_{j}_simpredict.mp4"
+
+    phys_env = PhysicsEnvironment(n_robots)
+    init_vel = np.zeros((n_robots,2))           #these predictions will assume the system started at rest. If I don't want this, I could let generate_smoothed_video run for 10 frames, then start from there.
+    init_omega = np.zeros(n_robots)
+
+    phys_env.reset_physics(init_pos, init_vel, init_omega, fpow=None, theta=init_angle, reset_t=True)
+    phys_env.test_physics(n_steps=len(fpows), exp_fpows = fpows, render_freq=2, save_path=save_path, pool_rad=pool_rad)
+    print(f'Sim prediction vid generated for {root}_{j}')
+
+
 if __name__ == "__main__":
 
-    file_list = ["tag_logs/trajectories_20260522_132807.csv"]
-    start_list = ['2026-05-22 13:28:45.000']
-    duration_list = [35.0]
+    file_list = ["tag_logs/trajectories_20260526_172338.csv"]
+    start_list = ['2026-05-26 17:35:00.000']
+    duration_list = [300.0]
+    valid_ids = [0,1,2,3,4,5,6]     #only track these robots to avoid phantom detections
     assert len(file_list) == len(start_list) == len(duration_list), "Lists are not the same length!"
 
     dt = 0.1
-    smoothing = 0.8
-    pool_xcenter = -0.72  #camera calibration, robot radius=1, and pool center is origin
-    pool_ycenter = -0.51     #maybe should add a rotation factor here
+    smoothing = 0.9
+    pool_xcenter = -0.84  #camera calibration, robot radius=1, and pool center is origin
+    pool_ycenter = -0.54     #maybe should add a rotation factor here
+    pool_raw_rad = 0.53
     scale = 22.0
+
+
 
     for j, file in enumerate(file_list):
 
-        positions, angles, pwms, n_robots = extract_raw_robot_trajectories(file, start_list[j], duration_list[j], dt)
+        positions, angles, pwms, n_robots = extract_raw_robot_trajectories(file, start_list[j], duration_list[j], valid_ids, dt)
         
         #Now we'll use our calibration to set the origin at the center of the pool. We'll also perform smoothing to correct jittery camera data.
-        
         positions = (positions + np.array([-pool_xcenter,-pool_ycenter])) * scale
+        positions = np.multiply(positions, np.array([1,-1]))            #flip the y-axis since camera axis are backwards
         fpows = pwms / 255.0
-
-        smooth_positions = np.zeros_like(positions)
-        smooth_vels = np.zeros_like(positions)
-        smooth_omegas = np.zeros_like(angles)
-
-        smooth_positions[0] = positions[0]      #we can't smooth out positions if there is no previous timestep
-
-        for i in range(1, len(positions)):
-
-            s_pos, s_vel, s_omega, _, _ = Real_Time_RL_Thread.calc_and_smooth(True, n_robots, positions[i], fpows[i], angles[i], smooth_positions[i-1], smooth_vels[i-1], smooth_omegas[i-1], angles[i-1], smoothing, dt)
-            smooth_positions[i] = s_pos
-            smooth_vels[i] = s_vel
-            smooth_omegas[i] = s_omega
+        pool_rad = pool_raw_rad * scale
+        
+        #generate_smoothed_video(positions, angles, fpows, n_robots, pool_rad, file)
+        generate_sim_prediction(positions[0], angles[0], fpows, pool_rad, n_robots)
 
 
-        smooth_com = np.mean(smooth_positions, axis=1)     #calculate center of mass
 
-
-        root, ext = os.path.splitext(file)
-        save_path = f"{root}_{j}.mp4"
-
-        phys_env = PhysicsEnvironment(n_robots)
-        phys_env.generate_video(smooth_positions, smooth_com, angles, fpows, dt, save_path)     #frame_dt is in seconds
-        print(f'Vid generated for {root}_{j}')
+        
     
     
     

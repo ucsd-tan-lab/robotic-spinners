@@ -40,9 +40,9 @@ threads = []
 
 
 enable_real_time_rl = True  # Set True if we want real time reinforcement learning. Set False if you want to run controllable bots as usual. -Andrew
-pool_cen_x = 0.0        #calibrations
-pool_cen_y = 0.0
-pool_scale = 22.0
+pool_cen_x = -0.84        #calibrations
+pool_cen_y = -0.54
+pool_scale = 12.0
 
 if __name__ == "__main__":
     logger.info("*************************************")

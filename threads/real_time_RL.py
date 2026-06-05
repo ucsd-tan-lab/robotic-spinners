@@ -19,7 +19,7 @@ class Real_Time_RL_Thread(threading.Thread):
         self.command_queue = command_queue
 
     
-        self.dt = 0.1               #how long is each timestep
+        self.dt = 0.1               #how long is each timestep. This should match the digital twin for best results
         self.log_every = 50
         self.device = "cpu"
 
@@ -30,10 +30,10 @@ class Real_Time_RL_Thread(threading.Thread):
         self.env = XTravel_Environment(n_robots=0, seed=None)        #a digital twin of the simulation environment. Initialize with zero robots, we'll add to this over time
         
         #create simplified agent
-        self.agent = SimplifiedAgent(obs_dim=10, device=self.device, seed=None)
+        self.agent = SimplifiedAgent(obs_dim=self.env.obs_dim_per_robot, device=self.device, seed=None)
         
-        # ---- LOAD TRAINED MODEL (if provided) ----
-        load_path = "C:/Users/Active Matter Lab/Desktop/robotic-spinners/fivebot_best.pth"
+        # Load trained model (if provided)
+        load_path = None #"threads/digital_twin/pth_files_twomeffbot_best.pth"
         if load_path is not None:
             logger.info(f"Loading model from {load_path}")
             self.agent.load(load_path)
@@ -41,9 +41,9 @@ class Real_Time_RL_Thread(threading.Thread):
             logger.info("Training from scratch")   
 
         # Training parameters
-        self.max_episodes = 50
+        self.max_episodes = 5
         self.score_averaging_window = 3
-        self.steps_per_ep = 300
+        self.steps_per_ep = 50
         self.global_rweight = 1.0
         self.local_rweight = 0.0
         self.reward_scale = 100.0            #temporarily increasing the reward for experiments since experiments move slower then simulation. I should go back and fix dt though.
@@ -56,7 +56,7 @@ class Real_Time_RL_Thread(threading.Thread):
 
         self.robot_indices = []       #Translates server robot ids to the simulation data storage. E.g. if the ith entry in this list is 5, store robot#5's data in ith entry of simulation
 
-        self.pool_xcenter = pool_cen_x  #camera calibration, robot radius=1, and pool center is origin
+        self.pool_xcenter = pool_cen_x  #camera calibration, robot radius=1, and pool center is origin. Do this for every experimentin main.py!
         self.pool_ycenter = pool_cen_y      #maybe should add a rotation factor here
         self.scale = pool_scale
         self.smoothing = 0.8
@@ -71,8 +71,13 @@ class Real_Time_RL_Thread(threading.Thread):
     
     
     
-    def experiment_to_sim(self):        # Transfers state data from the camera / server to the digital twin simulation
-        transfer_data = [None] * len(self.robot_indices)    #The next 30 or so lines are transferring swarm state for the digital twin, and we need to convert from storage by robot_id, to arrays of length n_robot. It handles the addition of new robots, or the removal of old ones
+    def experiment_to_sim(self):
+        """
+        Transfers state data from the camera / server to the digital twin simulation.
+        This requires converting from storage by robot_id to arrays of length n_robot. It handles the addition of new robots, or the removal of old ones
+        Returns reward, n_robots, done, success. If success=False, something failed and everything is returned None.
+        """        
+        transfer_data = [None] * len(self.robot_indices)
                                                     
         robot_data = self.robot_states.get_all_robots()         #gets data for all robots from the server
         if not robot_data:
@@ -83,53 +88,48 @@ class Real_Time_RL_Thread(threading.Thread):
                 logger.info(f"/nWARNING: Robot {robot} missing position data, skipping/n")
                 return None, None, None, False
             
-            x, y = state.get("position")
-            x = (x-self.pool_xcenter) * self.scale
-            y = (y-self.pool_xcenter) * self.scale
-            fpow = state.get("PWM", 0.0) / 255.0    #fan power is set between 0 and 1 in simulation
-            theta = state.get("angle", 0.0)         #current orientation of the robot
+            bot_x, bot_y = state.get("position")
+            bot_x = (bot_x-self.pool_xcenter) * self.scale
+            bot_y = (bot_y-self.pool_ycenter) * self.scale
+            bot_fpow = state.get("PWM", 0.0) / 255.0    #fan power is set between 0 and 1 in simulation
+            bot_theta = state.get("angle", 0.0)         #current orientation of the robot
 
             try:
                 index = self.robot_indices.index(robot)      #what is the index of this robot id?
-                transfer_data[index] = np.array([x, y, fpow, theta])
+                transfer_data[index] = np.array([bot_x, bot_y, bot_fpow, bot_theta])
             except ValueError:
-                transfer_data.append(np.array([x, y, fpow, theta]))            #if this robot id hasn't been indexed yet, append data and give it an index
+                transfer_data.append(np.array([bot_x, bot_y, bot_fpow, bot_theta]))            #if this robot id hasn't been indexed yet, append data and give it an index
                 self.robot_indices.append(robot)
 
         
         transfer_data, self.robot_indices = self.remove_nones(transfer_data, self.robot_indices)   #remove entries without any data, updating the lists appropriately
         if not transfer_data:
-            logger.info(f"/nWARNING: No transfer data found! /n")
+            logger.info(f"\nWARNING: No transfer data found! \n")
             time.sleep(self.dt)
             return None, None, None, False
 
         transfer_data = np.array(transfer_data)     
-
         n_robots = len(self.robot_indices)    #current number of robots
-        
         pos = transfer_data[:, 0:2]          #slice only the x,y coorindates
-        fpows = np.atleast_1d(np.squeeze(transfer_data[:, 2:3]))    #slice only fpows, and ensure the shape is a 1d array
-        thetas = np.atleast_1d(np.squeeze(transfer_data[:, 3:4]))    #slice only thetas, and ensure the shape is a 1d array
+        fpow = np.atleast_1d(np.squeeze(transfer_data[:, 2:3]))    #slice only fpow, and ensure the shape is a 1d array
+        theta = np.atleast_1d(np.squeeze(transfer_data[:, 3:4]))    #slice only theta, and ensure the shape is a 1d array
         
-
         n_same = (n_robots == self.env.n_robots)    #did we add or remove a bot?
-
         if(n_same):
             last_pos = self.env.pos.copy()
             last_vel = self.env.vel.copy()
             last_omega = self.env.omega.copy()
-            last_thetas = self.env.thetas.copy()
+            last_theta = self.env.theta.copy()
         else:
-            last_pos = last_vel = last_omega = last_thetas = None
+            last_pos = last_vel = last_omega = last_theta = None
         
-        pos, vel, omegas, fpows, thetas = self.calc_and_smooth(n_same, n_robots, pos, fpows, thetas, last_pos, last_vel, last_omega, last_thetas, self.smoothing, self.dt)
-
-
-        reward, done = self.env.real_step(n_robots, pos, vel, omegas, fpows, thetas)
+        #appropriately smoothing the current state vectors
+        pos, vel, omega, fpow, theta = self.calc_and_smooth(n_same, n_robots, pos, fpow, theta, last_pos, last_vel, last_omega, last_theta, self.smoothing, self.dt)
+        
+        reward, done = self.env.real_step(n_robots, pos, vel, omega, fpow, theta)
         return reward, n_robots, done, True
     
 
-    
     def plot_training_progress(self, save_path='training_progress.png'):
         """
         Plot episode rewards over time
@@ -151,20 +151,24 @@ class Real_Time_RL_Thread(threading.Thread):
     
 
     @staticmethod
-    def calc_and_smooth(n_same, n_robots, pos, fpows, thetas, last_pos, last_vel, last_omega, last_thetas, smoothing, dt):              #given data from the camera, calculate rates like velocity and omega, and appropriately smooth out camera noise
+    def calc_and_smooth(n_same, n_robots, pos, fpow, theta, last_pos, last_vel, last_omega, last_theta, smoothing, dt):
+        """
+        Given data from the camera, calculate rates like velocity and omega, and appropriately smooth out camera noise.
+        """
+        
         if(n_same):
-            vel = (pos - last_pos) / dt   #calculate parameters that aren't directly measured. Pos is current, self.env.pos was last position stored in environment
-            dtheta = (thetas - last_thetas + np.pi) % (2 * np.pi) - np.pi           #necessary for wrapping around circle.
-            omegas = dtheta / dt
+            vel = (pos - last_pos) / dt   #calculate parameters that aren't directly measured. Pos is current, last_pos was previous
+            dtheta = (theta - last_theta + np.pi) % (2 * np.pi) - np.pi           #necessary for wrapping around circle.
+            omega = dtheta / dt
 
             smooth_pos = (smoothing * last_pos) + (1-smoothing) * pos
             smooth_vel = (smoothing * last_vel) + (1-smoothing) * vel
-            smooth_omegas = (smoothing * last_omega) + (1-smoothing) * omegas         #not smoothing thetas because of issues with wrapping around circle
-            return smooth_pos, smooth_vel, smooth_omegas, fpows, thetas
+            smooth_omega = (smoothing * last_omega) + (1-smoothing) * omega         #not smoothing theta because of issues with wrapping around circle
+            return smooth_pos, smooth_vel, smooth_omega, fpow, theta
         else:
             vel = np.zeros((n_robots,2))        #fallback if n_robots changed during the last step.
             omegas = np.zeros(n_robots)
-            return pos, vel, omegas, fpows, thetas
+            return pos, vel, omegas, fpow, theta
 
     
     @staticmethod
@@ -188,11 +192,12 @@ class Real_Time_RL_Thread(threading.Thread):
 ####################################################################################################################################
 
     def run(self):
+        """
+        Training loop that is run when this thread is activated.
+        """
         for episode in range(self.max_episodes):  # iterate through training episodes
             if self._stop_event.is_set():
                 break
-
-            #self.env.reset()   #reset the environment. i don't think we need this
             
             episode_reward = 0  # tracking, last_obs and last_actions let us see the rewards we get at the next step as a result of our actions
             last_obs = None
@@ -202,6 +207,7 @@ class Real_Time_RL_Thread(threading.Thread):
 
                 reward, n_robots, done, store = self.experiment_to_sim()     #updates the current states into the sim environment, and calculates reward. Smoothing reduces noisy camera measurements
                 if(store==False):
+                    time.sleep(self.dt) 
                     continue
 
                 reward = reward * self.reward_scale
@@ -269,6 +275,8 @@ class Real_Time_RL_Thread(threading.Thread):
                 f"avg_reward({self.score_averaging_window}): {avg_reward:.2f} \n\n"
             )
 
+        
+        self.plot_training_progress()               #if the code reaches here, all threads crash so just be aware. Must be an issue with the thread ending and not being resolved properly?
         self._stop_event.set()
 
 
@@ -289,11 +297,11 @@ class Real_Time_RL_Thread(threading.Thread):
     #     logger.info(f"Generating trajectories with {init_nrobots} robots!!!!!!!!!!")
 
     #     # Record history
-    #     positions_history = []
+    #     pos_history = []
     #     com_history = []
-    #     omegas_history = []
-    #     fpows_history = []
-    #     thetas_history = []
+    #     omega_history = []
+    #     fpow_history = []
+    #     theta_history = []
     #     ep_rewards = []
 
     #     if self._stop_event.is_set():
@@ -315,11 +323,11 @@ class Real_Time_RL_Thread(threading.Thread):
     #         elif(reward < -self.reward_cap):
     #             reward = -self.reward_cap
 
-    #         positions_history.append(self.env.pos.copy())
+    #         pos_history.append(self.env.pos.copy())
     #         com_history.append(np.mean(self.env.pos, axis=0))
-    #         omegas_history.append(self.env.omega.copy())
-    #         fpows_history.append(self.env.fpow.copy())
-    #         thetas_history.append(self.env.thetas.copy())
+    #         omega_history.append(self.env.omega.copy())
+    #         fpow_history.append(self.env.fpow.copy())
+    #         theta_history.append(self.env.thetas.copy())
     #         ep_rewards.append(reward)           
 
     #         #each bot selects it's own action using a decentralized actor
@@ -340,6 +348,8 @@ class Real_Time_RL_Thread(threading.Thread):
     #         time.sleep(self.dt)    #give cpu back to other threads until next timestep
 
     #     # Save history data for later analysis
-    #     np.savez(save_path, positions=positions_history, com=com_history, omegas=omegas_history, fpows=fpows_history, thetas=thetas_history, frame_dt = self.dt)
+    #     np.savez(save_path, pos_hist=pos_history, com_hist=com_history, omega_hist=omega_history, fpow_hist=fpow_history, theta_hist=theta_history, rewards_hist=ep_rewards, frame_dt=self.dt)
     #     print(f'Saved trajectories to {save_path}')
     #     return
+    
+    
