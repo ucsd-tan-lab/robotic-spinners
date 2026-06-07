@@ -45,14 +45,13 @@ class Real_Time_RL_Thread(threading.Thread):
         self.score_averaging_window = 3
         self.steps_per_ep = 50
         self.global_rweight = 1.0
-        self.local_rweight = 0.0
-        self.reward_scale = 100.0            #temporarily increasing the reward for experiments since experiments move slower then simulation. I should go back and fix dt though.
+        self.local_rweight = 0.0            
         self.reward_cap = 1.0              #prevent extremely large rewards when we move robots by hand
 
         # Tracking
         self.episode_rewards = []
         self.avg_rewards = []
-        self.best_avg_reward = float('-inf')
+        self.best_avg_reward = 0.0
 
         self.robot_indices = []       #Translates server robot ids to the simulation data storage. E.g. if the ith entry in this list is 5, store robot#5's data in ith entry of simulation
 
@@ -199,8 +198,14 @@ class Real_Time_RL_Thread(threading.Thread):
             if self._stop_event.is_set():
                 break
             
-            episode_reward = 0  # tracking, last_obs and last_actions let us see the rewards we get at the next step as a result of our actions
-            last_obs = None
+            episode_reward = 0  # tracking, last_observations of all the robots and last_actions of all the bots let us see the rewards we get at the next step as a result of our actions
+            ep_actor_losses = 0.0
+            ep_actor_updates = 0
+            ep_critic_losses = 0.0
+            ep_critic_updates = 0
+            last_self_state_list = None     
+            last_neighbors_list = None
+            last_mask_list = None
             last_actions = None
 
             for step in range(self.steps_per_ep):
@@ -210,46 +215,70 @@ class Real_Time_RL_Thread(threading.Thread):
                     time.sleep(self.dt) 
                     continue
 
-                reward = reward * self.reward_scale
-                if(reward > self.reward_cap):
-                    reward = self.reward_cap
-                elif(reward < -self.reward_cap):
-                    reward = -self.reward_cap
-                
+                reward = reward
+                reward = np.clip(reward, -self.reward_cap, self.reward_cap)
                 episode_reward += reward
 
                 #Store transitions for each robot with global and local reward
-                if((last_obs is not None) and (len(last_obs) == n_robots)):     #only store transitions if every robot has previous observations
+                if((last_self_state_list is not None) and (len(last_self_state_list) == n_robots)):     #only store transitions if every robot has previous observations
                     for i in range(n_robots):
-                        next_local_obs = self.env.extract_local_observation(i)
+                        next_self_state, next_neighbors, next_mask = self.env.extract_local_observation(i)
                         robot_reward = reward
-                        self.agent.store_transition(last_obs[i], last_actions[i], robot_reward, next_local_obs, done)
+                        self.agent.store_transition(
+                            last_self_state_list[i],
+                            last_neighbors_list[i],
+                            last_mask_list[i],
+                            actions[i],
+                            robot_reward, 
+                            next_self_state,
+                            next_neighbors,
+                            next_mask,
+                            done
+                        )
 
                 
                 # Update agent
-                if len(self.agent.replay_buffer) >= self.agent.batch_size:
-                    # Update multiple times per step for better sample efficiency
-                    for _ in range(2):  # Update twice per step
-                        self.agent.update()
+                if len(self.agent.replay_buffer) >= (self.agent.batch_size*100):
+                    update_actor = (step%3==0)  #helps instabilities of actor exploiting critic
+                    
+                    # Option to update multiple times per step for better sample efficiency
+                    for _ in range(1):
+                        a_loss, c_loss = self.agent.update(update_actor)
+                        if a_loss is not None:
+                            ep_actor_losses += a_loss      # Just tracking actor and critic losses over the episode
+                            ep_actor_updates += 1
+                        ep_critic_losses += c_loss
+                        ep_critic_updates += 1
 
                 if done:
                     break
 
 
                 #prep for next timestep
-                #each bot selects it's own action using a decentralized actor
-                actions = []
-                observations = []
+                actions = []                # each bot selects it's own action using a decentralized actor
+                current_self_state_list = []     # these lists store info about each robot at this timestep.
+                current_neighbors_list = []
+                current_mask_list = []
+                
                 for i in range(n_robots):
-                    robot_obs = self.env.extract_local_observation(i)
-                    action = self.agent.select_action(robot_obs)
+
+                    self_state, neighbors, mask = self.env.extract_local_observation(i)
+                    self_state, neighbors = self.add_sensing_noise(self_state, neighbors, mask)
+    
+                    current_self_state_list.append(self_state)
+                    current_neighbors_list.append(neighbors)
+                    current_mask_list.append(mask)
+                    
+                    action = self.agent.select_action(self_state, neighbors, mask, add_noise=False, noise_scale=0.1)
+                    actions.append(action)
                     pwm = self._action_to_pwm(action)
                     robot = self.robot_indices[i]
-                    self.command_queue.put({"target": robot, "PWM": pwm})   
-                    actions.append(action)
-                    observations.append(robot_obs)
+                    self.command_queue.put({"target": robot, "PWM": pwm})
+
     
-                last_obs = observations
+                last_self_state_list = current_self_state_list    
+                last_neighbors_list = current_neighbors_list
+                last_mask_list = current_mask_list
                 last_actions = actions
 
                 if step % self.log_every == 0:
@@ -270,9 +299,13 @@ class Real_Time_RL_Thread(threading.Thread):
                 save_path = f"./{self.save_dir}/_ep{episode}.pth"
                 self.agent.save(save_path)
 
+            avg_actor_loss = (ep_actor_losses / ep_actor_updates) if (ep_actor_updates > 0) else 0.0
+            avg_critic_loss = (ep_critic_losses / ep_critic_updates) if (ep_critic_updates > 0) else 0.0
+
             logger.info(
-                f"\n\n ######################################### episode: {episode} episode_reward: {episode_reward:.2f} "
-                f"avg_reward({self.score_averaging_window}): {avg_reward:.2f} \n\n"
+                f"\n\n ######################################### Episode: {episode}\n episode_reward: {episode_reward:.2f}"
+                f"avg_reward({self.score_averaging_window}): {avg_reward:.2f}"
+                f"Avg Actor Loss: {avg_actor_loss:6.4f} | Avg Critic Loss: {avg_critic_loss:6.4f} \n\n"
             )
 
         
@@ -282,74 +315,71 @@ class Real_Time_RL_Thread(threading.Thread):
 
 
 
-
-
-
-
-
-    # def generate_trajectories(self, save_path='training_trajs.npz'):
-    #     """
-    #     Tests the current model and saves trajectories as a npz file. Might crash if n_robots changes during the test. 
-    #     Useful for debugging. If this gives the same looking videos as from csv_to_vids, the digital twin is getting the correct robot states as inputs.
-    #     """
+    def generate_trajectories(self, save_path='training_trajs.npz'):
+        """
+        Tests the current model and saves trajectories as a npz file. Might crash if n_robots changes during the test. 
+        Useful for debugging. If this gives the same looking videos as from csv_to_vids, the digital twin is getting the correct robot states as inputs.
+        """
         
-    #     init_nrobots = self.env.n_robots
-    #     logger.info(f"Generating trajectories with {init_nrobots} robots!!!!!!!!!!")
+        init_nrobots = self.env.n_robots
+        logger.info(f"Generating trajectories with {init_nrobots} robots!!!!!!!!!!")
 
-    #     # Record history
-    #     pos_history = []
-    #     com_history = []
-    #     omega_history = []
-    #     fpow_history = []
-    #     theta_history = []
-    #     ep_rewards = []
+        # Record history
+        pos_history = []
+        com_history = []
+        omega_history = []
+        fpow_history = []
+        theta_history = []
+        ep_rewards = []
 
-    #     if self._stop_event.is_set():
-    #         return
+        if self._stop_event.is_set():
+            return
         
-    #     self.env.reset()   #reset the environment 
+        self.env.reset()   #reset the environment 
 
-    #     for step in range(self.steps_per_ep):
+        for step in range(self.steps_per_ep):
 
-    #         reward, n_robots, done, store = self.experiment_to_sim()     #updates the current states into the sim environment, and calculates reward. Smoothing reduces noisy camera measurements
-    #                                                                                         #done shouldn't ever be true in experiments
-    #         if(store==False or self.env.n_robots != init_nrobots):
-    #             logger.info("Something went wrong, or n_robots changed. Ending test!")                                                          
-    #             return      #if anything went wrong, end test
+            reward, n_robots, done, store = self.experiment_to_sim()     #updates the current states into the sim environment, and calculates reward. Smoothing reduces noisy camera measurements
+                                                                                            #done shouldn't ever be true in experiments
+            if(store==False or self.env.n_robots != init_nrobots):
+                logger.info("Something went wrong, or n_robots changed. Ending test!")                                                          
+                return      #if anything went wrong, end test
         
-    #         reward = reward * self.reward_scale
-    #         if(reward > self.reward_cap):
-    #             reward = self.reward_cap
-    #         elif(reward < -self.reward_cap):
-    #             reward = -self.reward_cap
+            reward = reward * self.reward_scale
+            if(reward > self.reward_cap):
+                reward = self.reward_cap
+            elif(reward < -self.reward_cap):
+                reward = -self.reward_cap
 
-    #         pos_history.append(self.env.pos.copy())
-    #         com_history.append(np.mean(self.env.pos, axis=0))
-    #         omega_history.append(self.env.omega.copy())
-    #         fpow_history.append(self.env.fpow.copy())
-    #         theta_history.append(self.env.thetas.copy())
-    #         ep_rewards.append(reward)           
+            pos_history.append(self.env.pos.copy())
+            com_history.append(np.mean(self.env.pos, axis=0))
+            omega_history.append(self.env.omega.copy())
+            fpow_history.append(self.env.fpow.copy())
+            theta_history.append(self.env.thetas.copy())
+            ep_rewards.append(reward)           
 
-    #         #each bot selects it's own action using a decentralized actor
-    #         for i in range(n_robots):
-    #             robot_obs = self.env.extract_local_observation(i)
-    #             action = self.agent.select_action(robot_obs)
-    #             pwm = self._action_to_pwm(action)                           #we don't need to store this in fpows right now, this will happen when experiment_to_sim is called
-    #             robot = self.robot_indices[i]
-    #             self.command_queue.put({"target": robot, "PWM": pwm})   
+            #each bot selects it's own action using a decentralized actor
 
-    #         if step % self.log_every == 0:
-    #             for i, pos in enumerate(self.env.pos):   #iterate over position of each robot
-    #                 logger.info(
-    #                         f"\nTESTING:\n[RL] robot={self.robot_indices[i]} x={pos[0]:.3f} y={pos[1]:.3f} pwm={self.env.fpow[i]*255.0} "
-    #                         f"reward={reward:.2f} \n"
-    #                     )  
+            for i in range(n_robots):
+                self_state, neighbors, mask = self.env.extract_local_observation(i)
+                action = self.agent.select_action(self_state, neighbors, mask, add_noise=False, noise_scale=0.1)
+                pwm = self._action_to_pwm(action)                           #we don't need to store this in fpows right now, this will happen when experiment_to_sim is called
+                robot = self.robot_indices[i]
+                self.command_queue.put({"target": robot, "PWM": pwm})
+                   
 
-    #         time.sleep(self.dt)    #give cpu back to other threads until next timestep
+            if step % self.log_every == 0:
+                for i, pos in enumerate(self.env.pos):   #iterate over position of each robot
+                    logger.info(
+                            f"\nTESTING:\n[RL] robot={self.robot_indices[i]} x={pos[0]:.3f} y={pos[1]:.3f} pwm={self.env.fpow[i]*255.0} "
+                            f"reward={reward:.2f} \n"
+                        )  
 
-    #     # Save history data for later analysis
-    #     np.savez(save_path, pos_hist=pos_history, com_hist=com_history, omega_hist=omega_history, fpow_hist=fpow_history, theta_hist=theta_history, rewards_hist=ep_rewards, frame_dt=self.dt)
-    #     print(f'Saved trajectories to {save_path}')
-    #     return
+            time.sleep(self.dt)    #give cpu back to other threads until next timestep
+
+        # Save history data for later analysis
+        np.savez(save_path, pos_hist=pos_history, com_hist=com_history, omega_hist=omega_history, fpow_hist=fpow_history, theta_hist=theta_history, rewards_hist=ep_rewards, frame_dt=self.dt)
+        print(f'Saved trajectories to {save_path}')
+        return
     
     

@@ -1,11 +1,10 @@
 import numpy as np
-
-from threads.digital_twin.physics_environment import PhysicsEnvironment
-from threads.digital_twin.reward_interface import RewardInterface
-from threads.digital_twin.utility_funcs import get_sector_counts
 from scipy.spatial.distance import pdist, squareform
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
+
+from threads.digital_twin.physics_environment import PhysicsEnvironment
+from threads.digital_twin.reward_interface import RewardInterface
 
 
 class XTravel_Environment(PhysicsEnvironment, RewardInterface):
@@ -16,19 +15,12 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         
         self.rng = np.random.default_rng(seed)   #training runs are reproducible if you use a seed
 
-        self.sensing_range = 10.0
+        
         self.pool_rad = 12.0
         self.link_dist = 4.0
-
         
-        num_angles = 8  #how fine is the angular resolution of robot's vision
-        radii = np.array([2.5, 4.0]) 
-        dtheta = 2 * np.pi / num_angles #dtheta shifts bins so that bin is centered on the target axis
-        self.angle_bins = np.linspace(-np.pi + dtheta/2, np.pi + dtheta/2, num_angles + 1)
-        self.r_bins = np.concatenate(([0], radii, [self.sensing_range])) 
-
-        # Observation for each robot: Resolution of its vision, plus bot_omega
-        self.obs_dim_per_robot = 2*(num_angles * (len(radii)+1)) + 1
+        self.max_neighbors = 6          #these two parameters put limits on how many neighbors robots can perceive
+        self.sensing_range = 10.0
 
         #initial condition
         self.init_randomness = 1.0  #add random displacements to initial condition
@@ -39,15 +31,21 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         """
         Put the environment back in its initial configuration.
         """
+
+        #Completely random intial configuration. Don't need to worry about overlaps because physics will immediately separate them.
+
+        L = np.sqrt(self.n_robots - 1) * 3.0     #giving bots a reasonable amount of space
+        pos = self.rng.uniform(0.0, L, (self.n_robots, 2))
+        vel = np.zeros((self.n_robots, 2))
+        omega = self.rng.uniform(-3.0, 3.0, self.n_robots)
     
         # Place robots close together around the origin, ensures they start as a cohesive group
-        angles = np.linspace(0, 2*np.pi, self.n_robots + 1) + self.rng.uniform(0, 2*np.pi)
-        angles = angles[:-1]  # Remove duplicate final angle
-        init_radius = (self.n_robots * self.radius / np.pi) * self.rng.uniform(1, 1+self.init_randomness, self.n_robots)  #adds some randomness to initial config
-
-        pos = init_radius[:, np.newaxis] * np.column_stack([np.cos(angles), np.sin(angles)])
-        vel = np.zeros((self.n_robots, 2))
-        omega = self.rng.uniform(0, 3.0, self.n_robots)      # Robots start with random angular velocities
+        # angles = np.linspace(0, 2*np.pi, self.n_robots + 1) + self.rng.uniform(0, 2*np.pi)
+        # angles = angles[:-1]  # Remove duplicate final angle
+        # init_radius = (self.n_robots * self.radius / np.pi) * self.rng.uniform(1, 1+self.init_randomness, self.n_robots)  #adds some randomness to initial config
+        # pos = init_radius[:, np.newaxis] * np.column_stack([np.cos(angles), np.sin(angles)])
+        # vel = np.zeros((self.n_robots, 2))
+        # omega = self.rng.uniform(0, 3.0, self.n_robots)      # Robots start with random angular velocities
         
         self.reset_physics(pos, vel, omega)
 
@@ -120,33 +118,52 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
 
     
 
-
     def extract_local_observation(self, robot_id):
         """
-        Extract local observation for a robot. Returns angular momentum distribution per sector, plus it's own angular velocity.
+        Extract local observation for a robot. Returns self_state (vx, vy, w), state of each neighbor (rx, ry, vx, vy, w), and a mask to handle fewer than max_neighbors being sensed.
+        Uses numpy vectorization.
         """
+
+        self_state = np.array([
+            self.vel[robot_id, 0],
+            self.vel[robot_id, 1],
+            self.omega[robot_id]
+        ], dtype=np.float32)
+
         robot_pos = self.pos[robot_id]
-        
-        nearby_pos = []     #positions of nearby robots
-        nearby_omega  = []   #omega of nearby robots
-        #nearby_fpow = []
+        displacement = self.pos - robot_pos
+        distance = np.linalg.norm(displacement, axis=1)
 
-        for j in range(self.n_robots):
-            if j == robot_id:
-                continue
-            displacement = self.pos[j] - robot_pos
-            dist = np.linalg.norm(displacement)
-            if dist <= (self.sensing_range+self.radius):
-                nearby_pos.append(displacement)
-                nearby_omega.append(self.omega[j])
+        valid = (
+            (distance <= self.sensing_range + self.radius)
+            & (np.arange(self.n_robots) != robot_id)
+        )
 
-        neighbor_wobs = get_sector_counts(nearby_pos, nearby_omega, self.radius, self.angle_bins, self.r_bins) #returns a vector representing the angular momentum in each sector
+        indices = np.where(valid)[0]
 
-        neighbor_pobs = get_sector_counts(nearby_pos, np.ones_like(nearby_omega), self.radius, self.angle_bins, self.r_bins) #returns a vector representing the bot locations per sector
-        
-       
-        return np.concatenate([neighbor_wobs, neighbor_pobs, [self.omega[robot_id]]])      # Bot is aware of its own omega
+        if len(indices) > 0:
+            order = np.argsort(distance[indices])
+            indices = indices[order]
 
+        indices = indices[:self.max_neighbors]      #which bots are we able to sense
+
+        neighbor_states = np.zeros((self.max_neighbors, 5), dtype=np.float32)
+
+        mask = np.zeros(self.max_neighbors, dtype=bool)
+        n = len(indices)
+
+        if n > 0:
+            neighbor_states[:n, 0:2] = displacement[indices]
+            neighbor_states[:n, 2:4] = self.vel[indices]
+            neighbor_states[:n, 4] = self.omega[indices]
+
+            mask[:n] = True
+
+        return self_state, neighbor_states, mask
+    
+    
+    
+    
     def check_done(self):   
         return False        #just keep going as far as possible until times up
 
