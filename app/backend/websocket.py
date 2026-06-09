@@ -43,7 +43,7 @@ class WebsocketHandler:
             data = self.robot_states.get_all_robots()
             current_time = time.time()
             if current_time - last_print_time > 5.0:
-                print(data)
+                #print(data)                                     # {0: {'position':, 'angle':, 'PWM':}}
                 last_print_time = current_time
                 
             # data_json = json.dumps(data, sort_keys=True, separators=(',', ':'))
