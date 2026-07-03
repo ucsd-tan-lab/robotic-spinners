@@ -28,7 +28,7 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
 
     df = df[df["tag_id"].isin(valid_robot_ids)] #Keep only valid robot IDs to eliminate phantom camera detections
 
-    # 2. Filter data by the requested time window
+    # 2. Filter data by the requested time window (dt is datetime here)
     start_dt = pd.to_datetime(time_start)
     end_dt = start_dt + pd.to_timedelta(duration_sec, unit="s")
     df_window = df[(df["timestamp"] >= start_dt) & (df["timestamp"] <= end_dt)].copy()
@@ -55,7 +55,6 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
     unique_robots.sort()
 
     # 4. Create the uniform target time grid
-    # e.g., 10Hz sampling rate = '100ms' intervals
     freq_ms = int(1000 * sampling_dt)
     uniform_grid = pd.date_range(
         start=start_dt, end=end_dt, freq=f"{freq_ms}ms", name="timestamp"
@@ -90,7 +89,7 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
     return positions, angles, pwms, n_robots
 
 
-def generate_smoothed_video(positions, angles, fpows, n_robots, pool_rad, file):
+def generate_smoothed_video(positions, angles, fpows, n_robots, dt, pool_rad, file, omega_vel_plots=False):
     smooth_positions = np.zeros_like(positions)
     smooth_vels = np.zeros_like(positions)
     smooth_omegas = np.zeros_like(angles)
@@ -113,13 +112,18 @@ def generate_smoothed_video(positions, angles, fpows, n_robots, pool_rad, file):
     phys_env.generate_video(smooth_positions, smooth_com, angles, fpows, dt, save_path, pool_rad=pool_rad)     #frame_dt is in seconds
     print(f'Vid generated for {root}_{j}')
 
+    # Also plot omega and velocity in the ditigal twin for debugging the smoothing calculations
+    if(omega_vel_plots):
+        save_path = f"{root}_telemetry.png"
+        phys_env.generate_omega_vel_plots(smooth_vels, smooth_omegas, dt, root, save_path)
 
-def generate_sim_prediction(init_pos, init_angle, fpows, pool_rad, n_robots):
+
+def generate_sim_prediction(init_pos, init_angle, fpows, dt, pool_rad, n_robots):
     
     root, ext = os.path.splitext(file)
     save_path = f"{root}_{j}_simpredict.mp4"
 
-    phys_env = PhysicsEnvironment(n_robots)
+    phys_env = PhysicsEnvironment(n_robots, dt)     #ensure
     init_vel = np.zeros((n_robots,2))           #these predictions will assume the system started at rest. If I don't want this, I could let generate_smoothed_video run for 10 frames, then start from there.
     init_omega = np.zeros(n_robots)
 
@@ -130,15 +134,15 @@ def generate_sim_prediction(init_pos, init_angle, fpows, pool_rad, n_robots):
 
 if __name__ == "__main__":
 
-    file_list = ["tag_logs/trajectories_20260526_172338.csv"]
-    start_list = ['2026-05-26 17:35:00.000']
+    file_list = ["tag_logs/trajectories_20260603_110745.csv"]
+    start_list = ['2026-06-03 11:11:00.000']
     duration_list = [300.0]
-    valid_ids = [0,1,2,3,4,5,6]     #only track these robots to avoid phantom detections
+    valid_ids = [2] #[0,1,2,3,4,5,6]     #only track these robots to avoid phantom detections
     assert len(file_list) == len(start_list) == len(duration_list), "Lists are not the same length!"
 
-    dt = 0.1
+    dt = 0.1            #this should match simulations
     smoothing = 0.9
-    pool_xcenter = -0.84  #camera calibration, robot radius=1, and pool center is origin
+    pool_xcenter = -0.84  #camera calibration to make the pool center the origin
     pool_ycenter = -0.54     #maybe should add a rotation factor here
     pool_raw_rad = 0.53
     scale = 22.0
@@ -155,18 +159,9 @@ if __name__ == "__main__":
         fpows = pwms / 255.0
         pool_rad = pool_raw_rad * scale
         
-        #generate_smoothed_video(positions, angles, fpows, n_robots, pool_rad, file)
-        generate_sim_prediction(positions[0], angles[0], fpows, pool_rad, n_robots)
+        generate_smoothed_video(positions, angles, fpows, n_robots, dt, pool_rad, file, omega_vel_plots=True)
+        #generate_sim_prediction(positions[0], angles[0], fpows, dt, pool_rad, n_robots)
 
-
-
-        
-    
-    
-    
-    
-    
-    #i could also generate plots over time here of omegas velocities to debug
 
 
     

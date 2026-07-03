@@ -33,7 +33,7 @@ class Real_Time_RL_Thread(threading.Thread):
         self.agent = AttentionAgent(self_dim=3, neighbor_dim=5, seed=None)
         
         # Load trained model (if provided)
-        load_path = "threads/digital_twin/pth_files/twobot_robust.pth"
+        load_path = "threads/digital_twin/pth_files/20260617_robust_varn.pth"
         if load_path is not None:
             logger.info(f"Loading model from {load_path}")
             self.agent.load(load_path)
@@ -62,7 +62,7 @@ class Real_Time_RL_Thread(threading.Thread):
 
 
         #filesaving
-        self.save_dir = 'xtravel_testing_csv'
+        self.save_dir = 'threads/real_time_pths/20260617_varn_xtrans'
         os.makedirs(self.save_dir, exist_ok=True)
 
     ###################################################################################

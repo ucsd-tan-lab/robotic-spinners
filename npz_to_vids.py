@@ -39,45 +39,6 @@ if __name__ == "__main__":
         print(f'Vid generated for {root}')
 
 
-        # Also plot omega and velocity in the ditigal twin for debugging the smoothing calculations
-        speed_hist = np.linalg.norm(vel_hist, axis=1)       # Calculate speed -> Shape: (time_steps, n_robots)
-        
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
-        fig.suptitle(f'Telemetry for {root}', fontsize=14, fontweight='bold')
-        colors = plt.cm.plasma(np.linspace(0, 0.85, n_robots))
-
-        # Plot data for each robot
-        for robot_idx in range(n_robots):
-            # Left Panel: Omega
-            ax1.plot(time_axis, omega_hist[:, robot_idx], 
-                     color=colors[robot_idx], label=f'Robot {robot_idx}')
-            
-            # Right Panel: Speed
-            ax2.plot(time_axis, speed_hist[:, robot_idx], 
-                     color=colors[robot_idx], label=f'Robot {robot_idx}')
-
-        # Formatting Left Panel (Omega)
-        ax1.set_title('Angular Velocity over Time')
-        ax1.set_xlabel('Time (s)')
-        ax1.set_ylabel('Omega (rad/s)')
-        ax1.grid(True, linestyle='--', alpha=0.6)
-        if n_robots <= 10:  # Only show legend if it doesn't crowd the plot too much
-            ax1.legend()
-
-        # Formatting Right Panel (Speed)
-        ax2.set_title('Speed over Time')
-        ax2.set_xlabel('Time (s)')
-        ax2.set_ylabel('Speed (m/s)') # Adjusted unit assuming metric, change if needed
-        ax2.grid(True, linestyle='--', alpha=0.6)
-        if n_robots <= 10:
-            ax2.legend()
-
-        plt.tight_layout()
-        
-        # Save the plot alongside the video
-        plot_save_path = f"{root}_telemetry.png"
-        plt.savefig(plot_save_path, dpi=300)
-        plt.close()
-        print(f'Telemetry plot generated for {root} at {plot_save_path}')
-
-
+        # Also plot omega and velocity in the ditigal twin for debugging the smoothing calculationss
+        save_path = f"{root}_telemetry.png"
+        phys_env.generate_omega_vel_plots(vel_hist, omega_hist, frame_dt, root, save_path)

@@ -221,39 +221,31 @@ class AttentionAgent:
 
         # ---------------- Optimizers ----------------
 
-        self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=2e-3)           #tuning these is very important, can make the difference between totally failing and learning
-        self.critic_optimizer = torch.optim.Adam(self.critic.parameters(), lr=2e-3)
+        self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=1e-4)           #tuning these is very important, can make the difference between totally failing and learning. lr = 1e-4 to 5e-4 are typical for actor and critic
+        self.critic_optimizer = torch.optim.Adam(self.critic.parameters(), lr=3e-4)         #If actor outputs are saturated (always off or on), it might mean the actor is learning too quickly before the critic learns how to judge the actions
 
         # ---------------- Replay Buffer ----------------
 
         self.replay_buffer = []
         self.batch_size = 64
-        self.buffer_limit = 50_000
+        self.buffer_limit = 100_000
 
         # ---------------- RL Hyperparameters ----------------
 
-        self.gamma = 0.98       #ensure this decay constant 0.98^(steps) is about the length of a coherent swarm movement
-        self.tau = 5e-4
+        self.gamma = 0.98      #ensure that gamma^(#ofsteps in a coherent swarm movement) hasn't decayed too close to zero. If its too close to one, swarm will little incentive to move.
+        self.tau = 5e-3         #ensure that tau^(#ofupdates in a reasonable learning time) is not too close to zero or one. 1 episode is decent rule of thumb for "reasonable learning time"
 
     # ========================================================
     # Action Selection
     # ========================================================
 
-    def select_action(self, self_state, neighbors, mask, add_noise=True, noise_scale=0.1):
+    def select_action(self, self_state, neighbors, mask, add_noise=False, noise_scale=0.1, estQval=False):
 
         self.actor.eval()
 
-        self_state = torch.FloatTensor(
-            self_state
-        ).unsqueeze(0).to(self.device)
-
-        neighbors = torch.FloatTensor(
-            neighbors
-        ).unsqueeze(0).to(self.device)
-
-        mask = torch.BoolTensor(
-            mask
-        ).unsqueeze(0).to(self.device)
+        self_state = torch.FloatTensor(self_state).unsqueeze(0).to(self.device)
+        neighbors = torch.FloatTensor(neighbors).unsqueeze(0).to(self.device)
+        mask = torch.BoolTensor(mask).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
 
@@ -266,19 +258,36 @@ class AttentionAgent:
         action = action.cpu().numpy()[0, 0]
 
         if add_noise:
-
-            noise = self.rng.normal(
-                0,
-                noise_scale
-            )
-
-            action = np.clip(
-                action + noise,
-                -1.0,
-                1.0
-            )
+            noise = self.rng.normal(0, noise_scale)
+            action = np.clip(action + noise, -1.0, 1.0)
 
         return action
+    
+
+    # ========================================================
+    # Critic Value Estimation
+    # ========================================================
+
+    def estimate_Qvalue(self, self_state, neighbors, mask, action):
+
+        self.critic.eval()
+
+        self_state = torch.FloatTensor(self_state).unsqueeze(0).to(self.device)
+        neighbors = torch.FloatTensor(neighbors).unsqueeze(0).to(self.device)
+        mask = torch.BoolTensor(mask).unsqueeze(0).to(self.device)
+        action = torch.tensor([[action]], dtype=torch.float32, device=self.device)
+
+        with torch.no_grad():
+            Qval = self.critic(
+                self_state,
+                neighbors,
+                action,
+                mask
+            )
+
+        return Qval.item() 
+
+
 
     # ========================================================
     # Replay Buffer
@@ -314,13 +323,28 @@ class AttentionAgent:
         })
 
         if len(self.replay_buffer) > self.buffer_limit:
-            self.replay_buffer.pop(0)
+            self.rng.shuffle(self.replay_buffer)        #shuffle the replay buffer, because we want to randomly delete experiences
+                                                        # this way old experiences slowly fade away, but can persist for a while
+            del_num = int(0.1 * self.buffer_limit)           # prune 10% of experiences
+            del self.replay_buffer[:del_num]
+
+
+
+
+    def _grad_norm(self, model):        #Computes gradient normsto check that they are in a healthy range ~(0.01-1.0)
+        total_sq = 0.0
+        for p in model.parameters():
+            if p.grad is not None:
+                total_sq += p.grad.detach().pow(2).sum().item()
+        return total_sq ** 0.5
+     
+
 
     # ========================================================
     # Update
     # ========================================================
 
-    def update(self, update_actor=True):
+    def update(self, only_critic=False):
 
         if len(self.replay_buffer) < self.batch_size:
             return
@@ -412,17 +436,15 @@ class AttentionAgent:
         self.critic_optimizer.zero_grad()
         critic_loss.backward()
 
-        torch.nn.utils.clip_grad_norm_(
-            self.critic.parameters(),
-            1.0
-        )
+        critic_grad_norm = self._grad_norm(self.critic)
 
+        torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
         self.critic_optimizer.step()
 
         # ----------------------------------------------------
         # Actor Update
         # ----------------------------------------------------
-        if(update_actor):
+        if(not only_critic):
             predicted_actions = self.actor(
                 self_state,
                 neighbors,
@@ -439,18 +461,15 @@ class AttentionAgent:
             self.actor_optimizer.zero_grad()
             actor_loss.backward()
 
-            torch.nn.utils.clip_grad_norm_(
-                self.actor.parameters(),
-                1.0
-            )
+            actor_grad_norm = self._grad_norm(self.actor)
 
+            torch.nn.utils.clip_grad_norm_(self.actor.parameters(), 1.0)
             self.actor_optimizer.step()
 
         # ----------------------------------------------------
         # Soft Updates
         # ----------------------------------------------------
-
-        if(update_actor):
+        if(not only_critic):
             for target_param, param in zip(
                 self.target_actor.parameters(),
                 self.actor.parameters()
@@ -469,10 +488,20 @@ class AttentionAgent:
                 + param.data * self.tau
             )
 
-        return (
-            actor_loss.item() if update_actor else None,        # Lets us track loss over time
-            critic_loss.item()
-        )
+        
+        if(only_critic):
+            return
+        else:
+            return (
+                critic_loss.item(),
+                actor_loss.item(),
+                critic_grad_norm,
+                actor_grad_norm,
+            )
+
+                   
+            
+        
  
     # ========================================================
     # Save / Load
@@ -501,7 +530,7 @@ class AttentionAgent:
                 self.critic_optimizer.state_dict(),
 
             'replay_buffer':
-                self.replay_buffer[-20_000:]     # So the pth file doesn't get too large
+                self.replay_buffer[-50_000:]     # So the pth file doesn't get too large
 
         }, filepath)
 

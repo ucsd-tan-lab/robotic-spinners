@@ -1,13 +1,12 @@
 import numpy as np
-from scipy.spatial.distance import pdist, squareform
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components
+import numpy as np
+from scipy.spatial.distance import cdist
 
 from threads.digital_twin.physics_environment import PhysicsEnvironment
 from threads.digital_twin.reward_interface import RewardInterface
 
 
-class XTravel_Environment(PhysicsEnvironment, RewardInterface):
+class XTravelEnvironment(PhysicsEnvironment, RewardInterface):
     def __init__(self, n_robots, seed=None):
         
         # Initialize physics
@@ -25,18 +24,25 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         #initial condition
         self.init_randomness = 1.0  #add random displacements to initial condition
 
+        #Episode tracking
+        self.steps_per_ep = 0
+        self.current_step = 0
+
         
 
-    def reset(self):
+    def reset(self, steps_per_ep):
         """
-        Put the environment back in its initial configuration.
+        Reset the environment, including the max number of steps in an episode.
+        Also handle the initial conditions of the robots.
         """
+
+        self.steps_per_ep = steps_per_ep
+        self.current_step = 0
 
         #Completely random intial configuration. Don't need to worry about overlaps because physics will immediately separate them.
-
-        L = np.sqrt(self.n_robots - 1) * 3.0     #giving bots a reasonable amount of space
-        pos = self.rng.uniform(0.0, L, (self.n_robots, 2))
-        vel = np.zeros((self.n_robots, 2))
+        L = np.sqrt(self.n_robots - 1) * 5.0     #giving bots a reasonable amount of space
+        pos = self.rng.uniform(L/2.0, L/2.0, (self.n_robots, 2))
+        vel = self.rng.uniform(-0.0, 0.0, (self.n_robots, 2))
         omega = self.rng.uniform(-3.0, 3.0, self.n_robots)
     
         # Place robots close together around the origin, ensures they start as a cohesive group
@@ -46,11 +52,13 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         # pos = init_radius[:, np.newaxis] * np.column_stack([np.cos(angles), np.sin(angles)])
         # vel = np.zeros((self.n_robots, 2))
         # omega = self.rng.uniform(0, 3.0, self.n_robots)      # Robots start with random angular velocities
+
         
-        self.reset_physics(pos, vel, omega)
+        self.reset_physics(pos, vel, omega, r_bound=5.0)
+        
 
     
-    def real_step(self, n_robots, pos, vel, omega, fpow, theta, localr=False):
+    def real_step(self, n_robots, pos, vel, omega, fpow, theta):
         """
         Directly update physics environment using known robot state from the real system. This is the alternative to sim_step when running real experiments.
         Returns rewards and boolean done.
@@ -60,47 +68,46 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
         self.reset_physics(pos, vel, omega, fpow, theta, reset_t=False)           
 
         done = self.check_done()
-        reward = self.compute_reward()
         
-        if localr:
-            local_rewards = self.compute_local_rewards()
-            return reward, local_rewards, done
-        else:
-            return reward, done
+        global_reward = self.compute_global_reward()
+        local_rewards = self.compute_local_rewards()
+        rewards = (np.ones(self.n_robots) * global_reward) + local_rewards
+        
+        self.current_step += 1
+        return rewards, done
 
 
-    def sim_step(self, actions, localr = False):
+    def sim_step(self, actions):
         """
         Moves the simulation to the next timestep, using the given actions and the simulation physics.
         Returns rewards and boolean done.
         """
         
-        # Clip action and update omega
+        # Clip action and update fan powers
         actions = np.clip(actions, -1.0, 1.0)
-        self.fpow = 0.5 * (actions + 1.0)                        #mapping model output to fan powers between 0 and 1. Maybe more accurate would be non-instantaneous attraction
+        self.fpow = 0.5 * (actions + 1.0)                        #mapping model output to fan powers between 0 and 1.
         
         # Advance physics
         self.step_physics()
         done = self.check_done()
-        reward = self.compute_reward()
         
-        if localr:
-            local_rewards = self.compute_local_reward()
-            return reward, local_rewards, done
-        else:
-            return reward, done
+        
+        global_reward = self.compute_global_reward()
+        local_rewards = self.compute_local_rewards()
+        rewards = (np.ones(self.n_robots) * global_reward) + local_rewards
+        
+        self.current_step += 1
+        return rewards, done
     
 
     # --------------------------------------------------
     # Rewards
     # --------------------------------------------------
-    def compute_reward(self):
+    def compute_global_reward(self):
         """
         Reward movement in the x-direction. Global reward, given to all robots.
         """
         if(len(self.vel)>0):
-
-            positions = (self.pos).copy()
 
             mean_velocity_x = np.mean(self.vel[:, 0])
             xreward = mean_velocity_x * self.dt * 5.0
@@ -110,11 +117,30 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
             return 0.0
     
 
-    def compute_local_rewards(self):
+    
+
+    def compute_local_rewards(self):        
         """
-        No local rewards for now.
+        Reward only applies to robots within your sensing range, 
+        helps assign credit when groups separate.
+        Returns a numpy array of rewards, one for each robot.
         """
-        return np.zeros(self.n_robots)
+        n_robots = len(self.vel)
+        if n_robots == 0:
+            return np.array([], dtype=float)
+
+        dist_matrix = cdist(self.pos, self.pos, metric='euclidean')
+        within_range = dist_matrix <= self.sensing_range        #boolean mask
+
+        x_velocities = self.vel[:, 0]
+        neighbor_counts = np.sum(within_range, axis=1)
+        
+        sum_neighbor_x_vel = np.dot(within_range, x_velocities)
+        mean_local_velocity_x = sum_neighbor_x_vel / neighbor_counts        # Calculate the mean (neighbor_counts will always be >= 1 because a robot senses itself)
+
+        local_rewards = mean_local_velocity_x * self.dt * 5.0
+
+        return local_rewards
 
     
 
@@ -164,8 +190,12 @@ class XTravel_Environment(PhysicsEnvironment, RewardInterface):
     
     
     
-    def check_done(self):   
-        return False        #just keep going as far as possible until times up
+    def check_done(self):
+        """
+        Episodes aren't terminated early for this environment.
+        """ 
+        return (self.current_step >= self.steps_per_ep)
+
 
 
 

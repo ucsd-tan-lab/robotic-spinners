@@ -13,48 +13,70 @@ class PhysicsEnvironment():
 
     Naming note: Throughout this project, state variables pos, vel, omega, fpow, and theta refer to the swarm state vector (states of all n_robots at one timepoint).
     If I use bot_omega, that is only referring to one bot. If I use plurals like omegas or omega_history, that refers to the statevectors for all timepoints.
+    Everything in expressed in meters, kilograms, seconds. For the simulation units we use 1 meter = bot radius, 1 kg = bot mass, and time is unchanged. 
+    To convert, use in real life that bot radius is roughly 0.05 meters, and bot mass is roughly 0.2 kg.
 
     """
 
-    def __init__(self, n_robots):
-        # Environment parameters
+    def __init__(self, n_robots, dt=0.1, seed=None):
+        # Environment parameters.
         self.n_robots = n_robots
-        self.dt = 0.1
+        self.dt = dt   #(s) Typically 0.1.
 
-        #Physical parameters
-        self.alpha = 0.15    #attraction ~0.7
-        self.beta = 0.0     #magnetic repulsion
-        self.cutoff = 15.0
-        self.R0 = 0.25      #location of magnets
-        self.f0 = 0.0 #1.0      #transverse force ~0.15
+        self.simsteps_per_dt = 10      # How many integration steps per dt?
 
-        #Collision handling parameters. These two should be related by rotational inertia of robot.
-        self.roll_factor = 0.05        
-        self.counter_omega_factor = 0.2
+        self.rng = np.random.default_rng(seed)
 
-        # Robot parameters
-        self.radius = 1.0
-        self.mass = 1.0
-        self.damping = 0.35   # quadratic drag coefficient
-        self.fan_strength = 1.0
-        self.rot_drag = 0.1
+
+        #Physical parameters.
+
+        self.radius = 1.0      # Bot radius (m)
+        self.R_mag = 0.6         # Radius at which magnets are placed (m). Ensure that the softcore repulsion never allows magnets to contact, or sim might diverge.
+        self.mass = 1.0         # Bot mass (kg)
+        self.I_rot = 0.1        # Rotational inertia (kg m^2)
+
+        self.alpha = 0.2    # attraction strength when bots are one diameter apart and fpow=1 (N)
+        self.beta = 0.1     # magnetic repulsion strength when bots are one diameter apart (N)
+        self.cutoff = 20*self.radius  # No long-distance interactions beyond this point (m)
+        
+        self.L_soft = 0.1  # length scale at which softcore repulsion happens (m)
+        self.sigma = 10   # strength of softcore repulsion when overlap is L_soft (N)
+        
+       
+        self.mu_k = 0.7    # coefficient of contact kinetic friction (unitless).
+        self.q_damp = 1.25   # Quadratic drag coefficient   (kg/m)
+        self.q_fan_drag = 1.0   #Captures the fact that linear drag increases with fpow (kg/s)
+        self.fan_torque = 0.5     # Ability of the fan to create angular acceleration (N*m)
+        self.torque_drag = 0.02         # Frictional torque from fluid (kg * m^2)      
+        self.magnus_coeff = 0.25        #Magnus effect. (kg)
+
 
         # State variables
-        self.pos = None      # [n_robots, 2]
-        self.vel = None      # [n_robots, 2]
-        self.omega = None    # [n_robots]. Positive value is clockwise rotation
-        self.fpow = None     # [n_robots]. Power input to each robot, between 0 and 1. Robots have control over this.
+        self.pos = None      #shape is [n_robots, 2] (m)
+        self.vel = None      # [n_robots, 2] (m/s)
+        self.omega = None    # [n_robots]. Positive value is clockwise rotation (1/s)
+        self.fpow = None     # [n_robots]. Power input to each robot, between 0 and 1. Robots have control over this. (unitless)
+
+        #Noise simulating persistent flows in the pool:
+        self.pers_k = 0.3  #0.3   #This is the spring constant, keeping the persistent flows close to zero. The PDF std of the biases will go to pers_scale**2 / (2 * pers_k)
+        self.pers_scale = 0.0 #0.05
+        self.pers_flow = self.rng.normal(0.0, self.pers_scale, (self.n_robots, 2))      # This is applied as a force (N) each timestep
+        
+
 
         #Bookkeeping
-        self.t = 0.0
+        self.t = 0.0    # (s)
         self.theta = np.zeros(self.n_robots)  #for visualization, doesn't impact physics
 
 
-    def reset_physics(self, pos, vel, omega, fpow=None, theta=None, reset_t=True):
+
+
+    def reset_physics(self, pos, vel, omega, fpow=None, theta=None, r_bound = 12.0, reset_t=True):
         """
-        Initialize physics state with prescribed values.
+        Initialize physics state with prescribed values. If the initial positions are overlapping or outside the bounds, then randomly place robots within the bounds until its valid.
         """
-        self.pos = np.array(pos, dtype=float)
+        
+        
         self.vel = np.array(vel, dtype=float)
         self.omega = np.array(omega, dtype=float)
         if(fpow is not None):
@@ -68,128 +90,175 @@ class PhysicsEnvironment():
         if(reset_t):
             self.t = 0.0
 
-    def compute_forces(self, pos, vel):
+        pos = np.array(pos, dtype=float)
+        diam = 2 * self.radius  # minimum distance to prevent overlap
+        max_tries = 20
+        
+        for i in range(self.n_robots):
+            j = 0
+            tries = 0
+            while(j < self.n_robots):
+                if (tries > max_tries):
+                    raise Exception('Error: It is too difficult to initialize the simulation properly')
+                if (i==j):
+                    j += 1
+                    continue
+                
+                rij = pos[i] - pos[j]     #check for overlaps
+                dist = np.linalg.norm(rij)
+                r_coord = np.linalg.norm(pos[i]) #check that we're inside the bounds
+                
+                if (dist < diam) or (r_coord > r_bound):
+                    length = np.sqrt(self.rng.uniform(0, 1)) * r_bound                    
+                    angle = np.pi * self.rng.uniform(0, 2)
+                    x = length * np.cos(angle)
+                    y = length * np.sin(angle)     #this code uniformly samples points on the bounded disk
+
+                    pos[i] = np.array([x, y])
+                    j = 0       # we have to recheck again for any overlaps after moving.
+                    tries += 1
+                else:
+                    j += 1
+        
+        self.pos = pos
+        print('Successfully initialized sim')
+
+
+
+    def forces_n_torques(self):
         """
-        Compute forces between robots based on provided physics.
+        Compute forces and torques between every pair of robots (radial attraction, magnetic repulsion, etc). Also compute individual forces and torques (drag, angular acceleration from fan, etc)
         """
 
-        forces = np.zeros_like(pos)
+        pos = self.pos
+        vel = self.vel
         w = self.omega
         fpow = self.fpow
+        
+        forces = np.zeros_like(pos)
+        torques = np.zeros_like(w)
 
         for i in range(self.n_robots-1):
-            for j in range(i+1, self.n_robots):         #iterate over every pair of robots only once
+            for j in range(i+1, self.n_robots):         # iterate over every pair of robots only once
                 if i == j:
                     continue
                 rij = pos[j] - pos[i]
                 dist = np.linalg.norm(rij)
 
+                
+                
                 if(dist>self.cutoff):
                     pass
+                elif(dist < self.radius):
+                    raise Exception('error: Robots overlapped!')
                 else:
                     rhat = rij / dist
-                    if dist < self.radius / 2.0:
-                        pass
-                        #raise Exception('error: Robots overlapped!')
+                    diam = self.radius * 2.0
                     
-                    Bforce = self.beta / ((dist - 2*self.R0) ** 4)          #magnetic repulsion force between the pair
+                    Bforce = self.beta * ((diam - 2*self.R_mag) / (dist - 2*self.R_mag))**4         # magnetic repulsion force between the pair. This is reciprocal and obeys Newtons third law
+                    forces[i] -= Bforce * rhat
+                    forces[j] += Bforce * rhat
                     
-                    # Radial force from robot j on robot i
-                    Fr_i = (self.alpha * fpow[j]) / (dist**2)  - Bforce  #attraction depends on fan power
-                    # Radial force from robot i on robot j
-                    Fr_j = (self.alpha * fpow[i]) / (dist**2)  - Bforce
-
-
+                    # Radial force from robot j on robot i 
+                    Fr_i = (self.alpha * fpow[j]) * (diam / dist)**2   
+                    # Radial force from robot i on robot j. Attraction depends on fan power, so it is nonreciprocal
+                    Fr_j = (self.alpha * fpow[i]) * (diam / dist)**2
                     forces[i] += Fr_i * rhat
                     forces[j] -= Fr_j * rhat
-        
-        #Quadratic drag
+
+
+                    # Contact forces and torques
+                    
+                    if(dist < diam):
+                        F_elastic = self.sigma * ((diam - dist) / self.L_soft)**6        # Soft-core repulsion that rapidly increases
+
+                        rel_vel = vel[j] - vel[i]
+                        v_normal = np.dot(rel_vel, rhat) # Positive if moving away, negative if colliding
+                        if(v_normal > 0):
+                            F_normal = F_elastic / 1.5
+                        else:
+                            F_normal = F_elastic * 1.5      #this makes the collision not a conservative force, dissipating some energy.
+                        
+
+                        if (F_normal > 50 * self.sigma):
+                            raise Exception('Error: Normal force was way too large during a collision, fix your parameters.')       # otherwise collisions are explosive
+
+                        forces[i] -= F_normal * rhat    
+                        forces[j] += F_normal * rhat        #reciprocal normal forces for now
+
+
+                        rperp = np.array([-rhat[1], rhat[0]])
+
+                        v_i_tangent = np.dot(vel[i], rperp)     # Linear velocity component along the tangent
+                        v_j_tangent = np.dot(vel[j], rperp)
+                        v_i_surf = (w[i] * self.radius) - v_i_tangent       #velocities of contact surfaces
+                        v_j_surf = -(w[j] * self.radius) - v_j_tangent
+
+                        # Relative sliding velocity of bot j relative to bot i
+                        v_slip = v_j_surf - v_i_surf
+                        if v_slip != 0:
+                            f_sign = np.sign(v_slip)
+                        else:
+                            f_sign = 0.0
+                        
+                        F_perp = self.mu_k * F_normal * f_sign  # magnitude and direction of kinetic friction force
+                        
+                        forces[i] -= F_perp * rperp 
+                        forces[j] += F_perp * rperp
+
+                        torques[i] += F_perp * self.radius       #friction force also torques the bots
+                        torques[j] += F_perp * self.radius
+
+
+
+        #Now for the individual forces and torques
         speed = np.linalg.norm(vel, axis=1, keepdims=True)
 
-        forces -= self.damping * speed * vel   #quadratic drag
-        forces -= 0.5 * np.abs(self.fpow[:, None]) * vel        #quadratic drag (fpow multiplied by velocity)
-        
+        forces -= self.q_damp * speed * vel   #quadratic drag
+        forces -= self.q_fan_drag * np.abs(fpow[:, None]) * vel        #quadratic drag on rotation (fpow multiplied by velocity)
 
-        return forces
+        magnus_forces = self.magnus_coeff * np.column_stack((vel[:, 1], -vel[:, 0])) * w[:, np.newaxis]     #the magnus force is omega*velocity, in a direction perpendicular to the velocity. Should I use omega or fpow?
+        forces += magnus_forces
+
+        forces += self.pers_flow
+
+        torques += self.fan_torque * fpow      #fan causing rotation
+        torques -= self.torque_drag * w * np.abs(w)      #quadratic drag on spinning
+        
+        return forces, torques
 
     
-    def _handle_collisions(self):
-        """Handle robot collisions with rolling dynamics"""
-        collision_count = 0
-
-        dpos = np.zeros((self.n_robots, 2))  #fixed bug by applying changes after all forces are calculated. otherwise order of loop matters
-        dvel = np.zeros((self.n_robots, 2))
-        domega = np.zeros(self.n_robots)
-
-        for i in range(self.n_robots - 1):
-            for j in range(i + 1, self.n_robots):
-                d_vec = self.pos[j] - self.pos[i]
-                dist = np.linalg.norm(d_vec)
-                
-                if dist < 2 * self.radius:
-                    collision_count += 1
-                    n_vec = d_vec / dist
-                    
-                    # Prevent overlap
-                    overlap = 2 * self.radius - dist
-                    dpos[i] += -(0.5 * overlap + self.radius/50.0) * n_vec       #extra value for a slight bounce back
-                    dpos[j] += (0.5 * overlap + self.radius/50.0) * n_vec
-
-                    # Standard inelastic collision response
-                    vi = self.vel[i].copy()
-                    vj = self.vel[j].copy()
-                    
-                    wi = self.omega[i].copy()
-                    wj = self.omega[j].copy()
-                    wi_ratio = np.abs(wi) / (np.abs(wi) + np.abs(wj)) 
-                    wj_ratio = np.abs(wj) / (np.abs(wi) + np.abs(wj))                         
-
-
-                    vi_n = np.dot(vi, n_vec)
-                    vj_n = np.dot(vj, n_vec)
-                    v_avg = wi_ratio * vi_n + wj_ratio * vj_n       #conservation of momentum, weighted by an effective mass (linear in omega)
-                    dvel[i] += - vi_n * n_vec + v_avg * n_vec
-                    dvel[j] += - vj_n * n_vec + v_avg * n_vec
-                    
-                    # Rolling (tangential) dynamics.
-                    T_vec = np.array([-n_vec[1], n_vec[0]])
-                    tang_v = self.roll_factor * (wi + wj) * self.radius * T_vec       #next level approx would take velocities into account
-                    
-                    dvel[i] += tang_v * wj_ratio
-                    dvel[j] -= tang_v * wi_ratio
-                    
-                    #reciprocal Torque exchange
-                    torque_factor = self.counter_omega_factor * (wi + wj)
-                    domega[i] += -torque_factor
-                    domega[j] += -torque_factor
-        
-        self.pos = self.pos + dpos
-        self.vel = self.vel + dvel
-        self.omega = self.omega + domega        #update
-
-        return collision_count
     
-
     def step_physics(self):
         """
-        Advance physics by one timestep.
+        Advance physics by one timestep of self.dt. May integrate multiple times per self.dt interval to increase accuracy.
         """
-        forces = self.compute_forces(self.pos, self.vel)
-        self.vel += (forces / self.mass) * self.dt
         
-        self.pos += self.vel * self.dt      # position update using new velocity (semi-implicit Euler)
-
-        d_omega = (self.fan_strength * self.fpow - self.rot_drag * self.omega * np.abs(self.omega))
-        self.omega += d_omega * self.dt
+        self.pers_flow += (-self.pers_k * self.pers_flow * self.dt) + (self.rng.normal(0.0, self.pers_scale, (self.n_robots,2)) * np.sqrt(self.dt))     #update persistent random flows
         
-        self.theta += self.omega * self.dt
-
-        self._handle_collisions()
-
+        dt = (self.dt / self.simsteps_per_dt)       #dt per each physics update. This allows us to calculate interbot forces more often, especially helpful for softcore repulsion forces to converge
         
-        self.t += self.dt
+        for _ in range(self.simsteps_per_dt):
+            forces, torques = self.forces_n_torques()
+            self.vel += (forces / self.mass) * dt
+            self.omega += (torques / self.I_rot) * dt
+            
+            self.pos += self.vel * dt      # position update using new velocity (semi-implicit Euler)
+            self.theta += self.omega * dt
+        
+            self.t += dt
 
 
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
     ###########################################################################
     # Test utility
     ###########################################################################
@@ -197,10 +266,11 @@ class PhysicsEnvironment():
     def test_physics(self, n_steps=500, exp_fpows = None, pool_rad=None, render_freq=5, save_path='physics_test.mp4'):
         """
         Run a physics simulation to visually inspect dynamics.
-        No learning, no rewards. Saves an mp4 video.
+        No learning, no rewards. Saves an mp4 video. If exp_fpows are given, we test the physics using a predetermined set of actions
         """
         # Record history
         pos_history = []
+        vel_history = []
         com_history = []
         omega_history = []
         thetas_history = []
@@ -209,6 +279,7 @@ class PhysicsEnvironment():
         for step in range(n_steps):
             if(step % render_freq == 0):
                 pos_history.append(self.pos.copy())
+                vel_history.append(self.vel.copy())
                 com_history.append(np.mean(self.pos, axis=0))
                 omega_history.append(self.omega.copy())
                 thetas_history.append(self.theta.copy())
@@ -224,7 +295,7 @@ class PhysicsEnvironment():
 
 
 
-    def generate_video(self, pos_history, com_history, thetas_history, fpow_history, frame_dt, save_path, ep_rewards=None, target_location=None, team_colors=None, pool_rad=None, speedup=3.0):      
+    def generate_video(self, pos_history, com_history, thetas_history, fpow_history, frame_dt, save_path, ep_rewards=None, ep_Qvals=None, target_location=None, team_colors=None, pool_rad=None, speedup=3.0):      
         """
         Given generated trajectories, output an mp4 video. 
         Optionally, it can also display rewards over time, the target location, separately color teams, and draw the pool edge.
@@ -234,10 +305,9 @@ class PhysicsEnvironment():
         com_history = np.array(com_history)
         thetas_history = np.array(thetas_history)
         fpow_history = np.array(fpow_history)
-        if ep_rewards is None:
-            ep_rewards = np.zeros(len(pos_history))
-        else:
-            ep_rewards = np.array(ep_rewards)
+        
+        ep_rewards = np.zeros(len(pos_history)) if ep_rewards is None else np.array(ep_rewards)
+        ep_Qvals = np.zeros(len(pos_history)) if ep_Qvals is None else np.array(ep_Qvals)
         
 
         # Create animation
@@ -246,7 +316,7 @@ class PhysicsEnvironment():
         ax.grid(True, alpha=0.3)
 
         all_pos = pos_history.reshape(-1, 2)
-        pad = 2.0
+        pad = 1.0
 
         # Draw pool circle and set camera bounds appropriately
         if pool_rad is not None:
@@ -333,7 +403,8 @@ class PhysicsEnvironment():
             info_text.set_text(
                 f'Step: {frame}/{len(pos_history)-1}'
                 f' T(s): {frame*frame_dt:.2f}'
-                f' Cum_reward: {ep_rewards[frame]:.2f}'                                     
+                f' Cum_reward: {ep_rewards[frame]:.2f}'
+                f' AveQ: {ep_Qvals[frame]:.2f}'                                     
             )                                                                                 
 
             return robot_circles + robot_rotations + robot_trails + [com_trail, com_marker, info_text]
@@ -353,27 +424,71 @@ class PhysicsEnvironment():
             print(f'Failed to save mp4: {e}')
 
         plt.close(fig)
+
+    def generate_omega_vel_plots(self, vel_hist, omega_hist, frame_dt, fname, save_path):
+        """
+        Given generated trajectories, output plots of omega and velocity over time. Root of original file is fname, save the plot to save_path.
+        """
+        speed_hist = np.linalg.norm(vel_hist, axis=1)       # Calculate speed -> Shape: (time_steps, n_robots)
+        time_steps = (omega_hist.shape)[0]
+        time_axis = np.arange(time_steps) * frame_dt
+        
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+        fig.suptitle(f'Telemetry for {fname}', fontsize=14, fontweight='bold')
+        colors = plt.cm.plasma(np.linspace(0, 0.85, self.n_robots))
+
+        # Plot data for each robot
+        for robot_idx in range(self.n_robots):
+            # Left Panel: Omega
+            ax1.plot(time_axis, omega_hist[:, robot_idx], linestyle='', marker='o', markersize=0.5,
+                     color=colors[robot_idx], label=f'Robot {robot_idx}')
+            
+            # Right Panel: Speed
+            ax2.plot(time_axis, speed_hist[:, robot_idx], linestyle='', marker='o', markersize=0.5,
+                     color=colors[robot_idx], label=f'Robot {robot_idx}')
+
+        # Formatting Left Panel (Omega)
+        ax1.set_title('Angular Velocity over Time')
+        ax1.set_xlabel('Time (s)')
+        ax1.set_ylabel('Omega (rad/s)')
+        ax1.grid(True, linestyle='--', alpha=0.6)
+        if self.n_robots <= 10:  # Only show legend if it doesn't crowd the plot too much
+            ax1.legend()
+
+        # Formatting Right Panel (Speed)
+        ax2.set_title('Speed over Time')
+        ax2.set_xlabel('Time (s)')
+        ax2.set_ylabel('Speed (m/s)') # Adjusted unit assuming metric, change if needed
+        ax2.grid(True, linestyle='--', alpha=0.6)
+        if self.n_robots <= 10:
+            ax2.legend()
+      
+        # Save the plot alongside the video
+        plt.savefig(save_path, dpi=300)
+        plt.close()
+        print(f'Telemetry plot generated for {fname} at {save_path}')
     
 
 ############################################################################# main method 
 def main():
-    phys_env_1 = PhysicsEnvironment(n_robots=8)
+    phys_env_1 = PhysicsEnvironment(n_robots=5)
 
-    init_pos = np.array([[0,0], [2,0], [5,10], [7,0], [12,0], [13,2], [15,-8], [17,0]])
+    L = np.sqrt(phys_env_1.n_robots - 1) * 2.8     #giving bots a reasonable amount of space
+    init_pos = np.random.uniform(-L/2.0, L/2.0, (phys_env_1.n_robots, 2))
     init_vel = np.zeros((phys_env_1.n_robots,2))
     init_w = np.zeros(phys_env_1.n_robots)
     
     init_fpow = np.ones(phys_env_1.n_robots)
-    init_fpow [-1] = 0.0
-    init_fpow [0] = 0.0
+    init_fpow [0:2] = 0.5
 
-    # init_pos = np.array([[0,0], [3,0]])
-    # init_vel = np.array([[2.0, 0], [-2.0, 0]])
-    # init_w = np.array([3.0, 1.0])
-    # init_fpow = np.array([1.0, 1.0])
+
+    # init_pos = np.array([[0, 0], [3, 1], ])
+    # init_vel = np.zeros((2,2))  #np.array([[0.1, 0], [-0.1, 0]])
+    # init_w = np.zeros(2)
+    # init_fpow = np.array([1.0, 0.0])
 
     phys_env_1.reset_physics(init_pos, init_vel, init_w, init_fpow)
-    phys_env_1.test_physics(n_steps=100, render_freq=1, save_path='checking.mp4')
+    phys_env_1.test_physics(n_steps=2000, render_freq=1, save_path='no_noise_mnybody.mp4')
 
 
 

@@ -1,5 +1,36 @@
 import numpy as np
 
+def align_to_x_axis(points, return_info=False):
+    """
+    Rotate 2D points so the best-fit axis THROUGH THE ORIGIN
+    aligns with the x-axis. Helper function for making observations rotationally invariant.
+    """
+    
+    points = np.asarray(points)
+    if len(points) == 0:  #handle empty case to avoid thrown error, return empty list
+        return []
+    
+    # Compute principal direction through origin
+    _, _, Vt = np.linalg.svd(points, full_matrices=False)
+    direction = Vt[0]  # dominant direction
+
+    # Angle between this direction and x-axis
+    theta = np.arctan2(direction[1], direction[0])
+
+    # Rotation matrix
+    R = np.array([
+        [ np.cos(-theta), -np.sin(-theta)],
+        [ np.sin(-theta),  np.cos(-theta)]
+    ])
+    rotated_points = points @ R.T
+
+    if(return_info):
+        return rotated_points, R
+    else:
+        return rotated_points
+
+
+
 def get_sector_counts(points, omega, cloud_r, angle_bins, r_bins):
     """
     Utility function for robot observation. Generates a feature vector, adding up how much angular momentum is in each sector surrounding a robot.
@@ -54,3 +85,24 @@ def generate_symmetric_cloud(center_point, cloud_num, r):
         cloud.append([px, py])
         
     return np.array(cloud)
+
+
+def punish_identical_fpow(fpow):
+    mean_fpow = np.mean(fpow)
+    if(mean_fpow <= 0.5):
+        return (0.5-mean_fpow) * np.maximum(0.0, 0.05 - fpow)      #smoothly penalize actions saturated below 0.05
+    else:
+        return (mean_fpow-0.5) * np.maximum(0.0, fpow-0.95)      #smoothly penalize actions saturated above 0.95 
+
+
+
+def main():
+
+    fpow_test = np.array([0,0,0,0,0, 0.02, 0.5, 0.01])
+
+    pen = punish_identical_fpow(fpow_test)
+    print(pen)
+    
+
+if __name__ == "__main__":
+    main()
