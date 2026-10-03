@@ -1,4 +1,5 @@
 import numpy as np
+from math import factorial
 
 def align_to_x_axis(points, return_info=False):
     """
@@ -10,9 +11,14 @@ def align_to_x_axis(points, return_info=False):
     if len(points) == 0:  #handle empty case to avoid thrown error, return empty list
         return []
     
-    # Compute principal direction through origin
-    _, _, Vt = np.linalg.svd(points, full_matrices=False)
-    direction = Vt[0]  # dominant direction
+    try:
+        _, _, Vt = np.linalg.svd(points, full_matrices=False)       # Compute principal direction through origin
+        direction = Vt[0]  # dominant direction
+    
+    except np.linalg.LinAlgError:
+        print("Warning: SVD did not converge. Using a random direction instead.")
+        random_vec = np.random.randn(2)
+        direction = random_vec / np.linalg.norm(random_vec)
 
     # Angle between this direction and x-axis
     theta = np.arctan2(direction[1], direction[0])
@@ -96,13 +102,113 @@ def punish_identical_fpow(fpow):
 
 
 
+def build_grid(N):
+    """
+    Creates the coordinate system on the unit disk, higher N is higher resolution.
+    """
+
+    L = 1.0
+    x = np.linspace(-L, L, N)
+    y = np.linspace(-L, L, N)
+    X, Y = np.meshgrid(x, y)
+
+    theta, r = np.arctan2(Y, X), np.sqrt(X**2 + Y**2)
+    mask = r <= 1.0     #which values are within the original disk we asked for
+
+    return r, theta, mask
+
+
+
+def radial_zernike(n, m, r):
+    m = abs(m)
+    R = np.zeros_like(r)
+
+    for k in range((n - m) // 2 + 1):
+        coeff = ((-1)**k *
+                 factorial(n - k) /
+                 (factorial(k) *
+                  factorial((n+m)//2 - k) *
+                  factorial((n-m)//2 - k)))
+        R += coeff * r**(n - 2*k)
+
+    return R
+
+def precompute_zernike_basis(r, theta, mask, Ntruncate):
+    """
+    Precompute all real Zernike basis functions on the grid.
+
+    Returns
+    -------
+    basis : list of 2D arrays
+        One array per Zernike mode.
+    """
+
+    basis = []
+
+    for n in range(Ntruncate + 1):
+        for m in range(-n, n + 1, 2):
+
+            Rnm = radial_zernike(n, abs(m), r)
+
+            if m > 0:
+                Znm = Rnm * np.cos(m * theta)
+            elif m < 0:
+                Znm = Rnm * np.sin(abs(m) * theta)
+            else:
+                Znm = Rnm
+
+            Znm[~mask] = np.nan
+
+            el = 2 if m == 0 else 1
+            Znm = Znm * np.sqrt((2*n + 2) / (el*np.pi))        #Neumann factor See wikipedia for normalization. We take the square root so now our basis is orthonormal on the unit disk.
+                                                            # Note that it's not perfect, by discretizing the grid we introduce some errors. An alternative would be to calculate the normalization by 
+                                                            # squaring all pixel values of a basis mode but that still isn't perfect since the original Znm assume the unit disk is continuous.
+
+            basis.append(Znm)
+    
+    basis = np.array(basis)
+    return basis
+
+def find_closest_Zernike(position, N, basis):
+    """
+    Find the closest grid point on the unit circle to (x, y), with grid size N.
+    Then return the precomputed value of all Zernike modes at that point, or zeros if we are outside the disk.
+
+    """
+    x = position[0]
+    y = position[1]
+    h = 2.0 / (N - 1)       # grid spacing
+    
+    # Reject points outside the disk
+    if x*x + y*y > 1.0:
+        return np.zeros_like(basis[:, 0, 0])
+
+    
+    # Convert coordinates to nearest grid indices
+    j = int(round((x + 1.0) / h))   # column
+    i = int(round((y + 1.0) / h))   # row
+
+    b = basis[:, i, j]
+
+    if np.any(np.isnan(b)):                     #fallback if we somehow round outside the mask region, only happens when crossing the border
+        return np.zeros_like(b)    
+    else:
+        return b       #returns a 1D array of the magnitude of each Zernike mode at the grid point
+
+    
+
+
+
+
 def main():
 
-    fpow_test = np.array([0,0,0,0,0, 0.02, 0.5, 0.01])
+    points = np.array([[1.0,2.0], [np.nan, 2.0], [5.0, 1.0]])
 
-    pen = punish_identical_fpow(fpow_test)
-    print(pen)
-    
+    rot_points = align_to_x_axis(points)
+    print(rot_points)
+
+    isNan = np.any(np.isnan(rot_points))
+    print(isNan)
 
 if __name__ == "__main__":
     main()

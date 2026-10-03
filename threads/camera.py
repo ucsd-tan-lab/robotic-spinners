@@ -1,10 +1,28 @@
-import time
 import math
-
 import numpy as np
 import cv2 as cv
 from pupil_apriltags import Detector
 from multiprocessing import Process
+
+import os
+from contextlib import contextmanager
+
+
+@contextmanager             #Trying to prevent annoying AprilTag messages
+def silence_c_stderr():
+    # Open a pointer to dev/null
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    # Duplicate stderr's file descriptor so we can restore it later
+    old_stderr = os.dup(2)
+    try:
+        # Redirect stderr (fd 2) to dev/null
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        # Restore stderr
+        os.dup2(old_stderr, 2)
+        os.close(devnull)
+        os.close(old_stderr)
 
 
 class CameraProcess(Process):
@@ -15,7 +33,7 @@ class CameraProcess(Process):
         self.robot_states = robot_states
     
     def run(self):
-        cap = cv.VideoCapture(0)
+        cap = cv.VideoCapture(0)                                        # 0 if there is only one camera
         cv.namedWindow('AprilTag detections', cv.WINDOW_NORMAL)
         cv.resizeWindow('AprilTag detections', 1280, 960)  
 
@@ -25,10 +43,11 @@ class CameraProcess(Process):
         if not ret:
             raise IOError('Could not grab first frame')
 
+
         detector = Detector(
             families="tag36h11",
             nthreads=1,
-            quad_decimate=1.0,
+            quad_decimate=1.0,      # modifying these parameters could help with detections in different conditions
             quad_sigma=0.0,
             refine_edges=1,
             decode_sharpening=0.25,
@@ -42,10 +61,6 @@ class CameraProcess(Process):
         cx = camera_matrix[0, 2]
         cy = camera_matrix[1, 2]
         
-        tag_data = {}
-        
-        previous_time = time.perf_counter()
-        previous_com = None
         
             
         while cap.isOpened() and not self.stop_event.is_set():
@@ -53,9 +68,14 @@ class CameraProcess(Process):
             if not ret:
                 break
 
+
             gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
-            detections = detector.detect(gray, estimate_tag_pose=True, camera_params=[fx, fy, cx, cy], tag_size=0.049)
             
+            with silence_c_stderr():
+                detections = detector.detect(gray, estimate_tag_pose=True, camera_params=[fx, fy, cx, cy], tag_size=0.049)
+
+
+            tag_data = {}
 
             for d in detections:
                 tag_id = d.tag_id
@@ -80,23 +100,7 @@ class CameraProcess(Process):
                     "angle": yaw
                 }
             
-            positions = np.array([v["position"] for v in tag_data.values() if "position" in v])
-            if positions.shape[0]:
-                current_time = time.perf_counter()
-                com = positions.mean(axis=0)
-                dt = current_time - previous_time
-                if previous_com is not None and dt >= 1:
-                    vel = (com - previous_com) / dt
-                    previous_time = current_time
-                else:
-                    vel = (0.0, 0.0)
-                
-                previous_com = com
-                
-                tag_data["global"] = {
-                    "com": com,
-                    "com_vel": vel
-                }
+            
                                 
             self.camera_q.put(tag_data.copy())
 

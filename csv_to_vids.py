@@ -3,6 +3,7 @@ import os
 from threads.digital_twin.physics_environment import PhysicsEnvironment
 from threads.real_time_RL import Real_Time_RL_Thread
 import pandas as pd
+import matplotlib.pyplot as plt
 
 
 #Converts saved csv trajectories into videos. Uses forward fill (does not interpolate between timesteps) because the robot_states saved with forward fill.
@@ -89,59 +90,98 @@ def extract_raw_robot_trajectories(file_path: str, time_start: str, duration_sec
     return positions, angles, pwms, n_robots
 
 
-def generate_smoothed_video(positions, angles, fpows, n_robots, dt, pool_rad, file, omega_vel_plots=False):
-    smooth_positions = np.zeros_like(positions)
-    smooth_vels = np.zeros_like(positions)
-    smooth_omegas = np.zeros_like(angles)
+def generate_video(positions, angles, fpows, n_robots, dt, pool_rad, file, render_freq=1):
+    
 
-    smooth_positions[0] = positions[0]      #we can't smooth out positions if there is no previous timestep
-
-    for i in range(1, len(positions)):
-
-        s_pos, s_vel, s_omega, _, _ = Real_Time_RL_Thread.calc_and_smooth(True, n_robots, positions[i], fpows[i], angles[i], smooth_positions[i-1], smooth_vels[i-1], smooth_omegas[i-1], angles[i-1], smoothing, dt)
-        smooth_positions[i] = s_pos
-        smooth_vels[i] = s_vel
-        smooth_omegas[i] = s_omega
-
-    smooth_com = np.mean(smooth_positions, axis=1)     #calculate center of mass
+    com = np.mean(positions, axis=1)     #calculate center of mass
 
     root, ext = os.path.splitext(file)
-    save_path = f"{root}_{j}.mp4"
+    save_path = f"{root}.mp4"
 
-    phys_env = PhysicsEnvironment(n_robots)
-    phys_env.generate_video(smooth_positions, smooth_com, angles, fpows, dt, save_path, pool_rad=pool_rad)     #frame_dt is in seconds
-    print(f'Vid generated for {root}_{j}')
+    phys_env = PhysicsEnvironment(n_robots, barrier_rad=pool_rad)
+    frame_dt = dt * render_freq
+  
+    phys_env.generate_video(positions[::render_freq], com[::render_freq], angles[::render_freq], fpows[::render_freq], frame_dt, save_path)     #frame_dt is in seconds
+    print(f'Vid generated for {root}')
 
-    # Also plot omega and velocity in the ditigal twin for debugging the smoothing calculations
-    if(omega_vel_plots):
-        save_path = f"{root}_telemetry.png"
-        phys_env.generate_omega_vel_plots(smooth_vels, smooth_omegas, dt, root, save_path)
 
 
 def generate_sim_prediction(init_pos, init_angle, fpows, dt, pool_rad, n_robots):
     
     root, ext = os.path.splitext(file)
-    save_path = f"{root}_{j}_simpredict.mp4"
+    save_path = f"{root}_simpredict.mp4"
 
-    phys_env = PhysicsEnvironment(n_robots, dt)     #ensure
+    phys_env = PhysicsEnvironment(n_robots, dt)    
     init_vel = np.zeros((n_robots,2))           #these predictions will assume the system started at rest. If I don't want this, I could let generate_smoothed_video run for 10 frames, then start from there.
     init_omega = np.zeros(n_robots)
 
     phys_env.reset_physics(init_pos, init_vel, init_omega, fpow=None, theta=init_angle, reset_t=True)
     phys_env.test_physics(n_steps=len(fpows), exp_fpows = fpows, render_freq=2, save_path=save_path, pool_rad=pool_rad)
-    print(f'Sim prediction vid generated for {root}_{j}')
+    print(f'Sim prediction vid generated for {root}')
+
+
+
+def generate_omega_vel_plots(vel_hist, omega_hist, frame_dt, fname, save_path):
+        """
+        Given generated trajectories, output plots of omega and velocity over time. Root of original file is fname, save the plot to save_path.
+        """
+        speed_hist = np.linalg.norm(vel_hist, axis=1)       # Calculate speed -> Shape: (time_steps, n_robots)
+        time_steps = (omega_hist.shape)[0]
+        n_robots = (omega_hist.shape)[1]
+        time_axis = np.arange(time_steps) * frame_dt
+         
+        
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+        fig.suptitle(f'Telemetry for {fname}', fontsize=14, fontweight='bold')
+        colors = plt.cm.plasma(np.linspace(0, 0.85, n_robots))
+
+        # Plot data for each robot
+        for robot_idx in range(n_robots):
+            # Left Panel: Omega
+            ax1.plot(time_axis, omega_hist[:, robot_idx], linestyle='', marker='o', markersize=0.5,
+                     color=colors[robot_idx], label=f'Robot {robot_idx}')
+            
+            # Right Panel: Speed
+            ax2.plot(time_axis, speed_hist[:, robot_idx], linestyle='', marker='o', markersize=0.5,
+                     color=colors[robot_idx], label=f'Robot {robot_idx}')
+
+        # Formatting Left Panel (Omega)
+        ax1.set_title('Angular Velocity over Time')
+        ax1.set_xlabel('Time (s)')
+        ax1.set_ylabel('Omega (rad/s)')
+        ax1.grid(True, linestyle='--', alpha=0.6)
+        if n_robots <= 10:  # Only show legend if it doesn't crowd the plot too much
+            ax1.legend()
+
+        # Formatting Right Panel (Speed)
+        ax2.set_title('Speed over Time')
+        ax2.set_xlabel('Time (s)')
+        ax2.set_ylabel('Speed (m/s)') # Adjusted unit assuming metric, change if needed
+        ax2.grid(True, linestyle='--', alpha=0.6)
+        if n_robots <= 10:
+            ax2.legend()
+      
+        # Save the plot alongside the video
+        plt.savefig(save_path, dpi=300)
+        plt.close()
+        print(f'Telemetry plot generated for {fname} at {save_path}')
+
+
+
 
 
 if __name__ == "__main__":
 
-    file_list = ["tag_logs/trajectories_20260603_110745.csv"]
-    start_list = ['2026-06-03 11:11:00.000']
-    duration_list = [300.0]
-    valid_ids = [2] #[0,1,2,3,4,5,6]     #only track these robots to avoid phantom detections
+    file_list = ["tag_logs/trajectories_20260617_141441.csv", "tag_logs/trajectories_20260617_141441.csv"]
+    # start_list = ['2026-06-17 14:17:00.000', '2026-06-17 14:26:50.000']
+    # duration_list = [470.0, 1380.0]
+
+    start_list = ['2026-06-17 14:22:00.000', '2026-06-17 14:30:05.000']
+    duration_list = [150.0, 105.0]
+    valid_ids = [0,1,2,3,4,5,6]     #only track these robots to avoid phantom detections
     assert len(file_list) == len(start_list) == len(duration_list), "Lists are not the same length!"
 
     dt = 0.1            #this should match simulations
-    smoothing = 0.9
     pool_xcenter = -0.84  #camera calibration to make the pool center the origin
     pool_ycenter = -0.54     #maybe should add a rotation factor here
     pool_raw_rad = 0.53
@@ -153,14 +193,16 @@ if __name__ == "__main__":
 
         positions, angles, pwms, n_robots = extract_raw_robot_trajectories(file, start_list[j], duration_list[j], valid_ids, dt)
         
-        #Now we'll use our calibration to set the origin at the center of the pool. We'll also perform smoothing to correct jittery camera data.
+        #Now we'll use our calibration to set the origin at the center of the pool.
         positions = (positions + np.array([-pool_xcenter,-pool_ycenter])) * scale
         positions = np.multiply(positions, np.array([1,-1]))            #flip the y-axis since camera axis are backwards
         fpows = pwms / 255.0
         pool_rad = pool_raw_rad * scale
         
-        generate_smoothed_video(positions, angles, fpows, n_robots, dt, pool_rad, file, omega_vel_plots=True)
-        #generate_sim_prediction(positions[0], angles[0], fpows, dt, pool_rad, n_robots)
+        generate_video(positions, angles, fpows, n_robots, dt, pool_rad, file, render_freq=1)
+        generate_sim_prediction(positions[0], angles[0], fpows, dt, pool_rad, n_robots)
+
+
 
 
 

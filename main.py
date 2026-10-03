@@ -1,9 +1,16 @@
+import eventlet
+eventlet.monkey_patch()         # modify Python's standard library modules at runtime to make them cooperative with Eventlet's event loop
+
+import warnings
+warnings.filterwarnings(
+    "ignore", category=FutureWarning, message=".*torch.distributed.reduce_op.*"         # Monkey patch throws annoying warnings when it reads deprecated warnings in pytorch libraries
+)
+
 import threading
 import multiprocessing
 import logging
 from queue import Queue
 import sys
-import os
 
 from threads.mqtt import MQTT_Thread
 from threads.data_processor import Data_Processor_Thread
@@ -39,10 +46,10 @@ stop_process = multiprocessing.Event()
 threads = []
 
 
-enable_real_time_rl = True  # Set True if we want real time reinforcement learning. Set False if you want to run controllable bots as usual. -Andrew
-pool_cen_x = -0.84        #calibrations
-pool_cen_y = -0.54
-pool_scale = 12.0
+enable_real_time_rl = True # Set True if we want real time reinforcement learning. Set False if you want to run controllable bots as usual. -Andrew
+pool_cen_x = -0.95        #calibrations
+pool_cen_y = -0.53
+pool_scale = 24.0
 
 if __name__ == "__main__":
     logger.info("*************************************")

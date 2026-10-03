@@ -228,11 +228,11 @@ class AttentionAgent:
 
         self.replay_buffer = []
         self.batch_size = 64
-        self.buffer_limit = 100_000
+        self.buffer_limit = 50_000
 
         # ---------------- RL Hyperparameters ----------------
 
-        self.gamma = 0.98      #ensure that gamma^(#ofsteps in a coherent swarm movement) hasn't decayed too close to zero. If its too close to one, swarm will little incentive to move.
+        self.gamma = 0.95      #ensure that gamma^(#ofsteps in a coherent swarm movement) hasn't decayed too close to zero. If its too close to one, swarm will little incentive to move.
         self.tau = 5e-3         #ensure that tau^(#ofupdates in a reasonable learning time) is not too close to zero or one. 1 episode is decent rule of thumb for "reasonable learning time"
 
     # ========================================================
@@ -327,6 +327,10 @@ class AttentionAgent:
                                                         # this way old experiences slowly fade away, but can persist for a while
             del_num = int(0.1 * self.buffer_limit)           # prune 10% of experiences
             del self.replay_buffer[:del_num]
+
+    
+    def clear_buffer(self):
+        self.replay_buffer = []           # completeley clear the buffer
 
 
 
@@ -530,7 +534,7 @@ class AttentionAgent:
                 self.critic_optimizer.state_dict(),
 
             'replay_buffer':
-                self.replay_buffer[-50_000:]     # So the pth file doesn't get too large
+                self.replay_buffer
 
         }, filepath)
 
